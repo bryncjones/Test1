@@ -1,0 +1,1118 @@
+{
+ "file": "gbif-density.png",
+ "width": 4096,
+ "height": 2048,
+ "projection": "equirectangular (plate carree), EPSG:4326",
+ "bounds": {
+  "west": -180,
+  "east": 180,
+  "north": 90,
+  "south": -90
+ },
+ "cellSizeDegrees": 0.087890625,
+ "pngEncoding": "indexed colour (PNG colour type 3): 256 palette entries, all RGB 255,255,255, with one tRNS alpha per entry. Browsers and image libraries decode it to RGBA: white with the alpha described.",
+ "pngMode": "P",
+ "pngBytes": 1984219,
+ "taxonKey": 1,
+ "taxon": "Animalia",
+ "totalRecords": 2930655237,
+ "totalRecordsQuery": "https://api.gbif.org/v1/occurrence/search?kingdomKey=1&hasCoordinate=true&limit=0",
+ "countAsOf": "2026-12-01T20:18:24Z",
+ "recordsDrawn": 2826439754,
+ "mapApiTotal": 2826439545,
+ "mapApiTotalSource": "https://api.gbif.org/v2/map/occurrence/density/capabilities.json?taxonKey=1",
+ "mapDataGenerated": "2026-12-01T05:00Z",
+ "mapYearRange": [
+  1500,
+  2026
+ ],
+ "recordsAtLatitudeMinus90": 209,
+ "searchCountWithMapFilters": 2826439609,
+ "searchCountWithMapFiltersQuery": "https://api.gbif.org/v1/occurrence/search?kingdomKey=1&hasCoordinate=true&hasGeospatialIssue=false&occurrenceStatus=PRESENT&limit=0",
+ "tileUrlTemplate": "https://api.gbif.org/v2/map/occurrence/density/{z}/{x}/{y}.mvt?srs=EPSG:4326&taxonKey=1",
+ "tileFormat": "Mapbox Vector Tile; layer 'occurrence', extent 512, point features, attribute 'total' = records in that pixel",
+ "style": null,
+ "zoom": 2,
+ "tiles": 32,
+ "emptyTiles": 0,
+ "cellsTotal": 8388608,
+ "cellsWithRecords": 2165305,
+ "maxCellRecords": 2974907,
+ "alphaLevels": 127,
+ "alphaFormula": "level = ceil(127 * ln(1 + n) / ln(1 + 2974907)) for a cell with n records; alpha = round(255 * level / 127); n = 0 gives alpha 0",
+ "note": "Each pixel is one 0.087890625-degree cell of GBIF's own EPSG:4326 zoom-2 density tiles, not resampled or smoothed. The image decodes to white with an alpha that is a logarithmic measure of how many GBIF animal occurrence records have coordinates in the cell: level = ceil(127 * ln(1 + n) / ln(1 + 2974907)), alpha = round(255 * level / 127), where 2974907 is the largest count in any cell. Alpha is 0 exactly where GBIF has no record and at least 12 where it has one; each of the 127 steps is a factor of about 1.125 in (1 + n); alphaLegend lists the exact record range behind every alpha value. It is a count per cell, not per square kilometre: cells cover less ground towards the poles (their width shrinks with the cosine of latitude). The image holds 2826439754 records: the 2826439545 that GBIF's map service reports as its total for Animalia (it maps only records that are georeferenced, marked present rather than absent, and free of geospatial issues; map data generated 2026-12-01T05:00Z) plus 209 records placed at latitude exactly -90, which the tiles carry one pixel row below the map and which are drawn here in the bottom row. Records at longitude exactly 180 (1184) are counted by GBIF's tiles in the first column, at longitude -180. totalRecords (2930655237) is every georeferenced animal record in the occurrence search at countAsOf, including the ones the map leaves out. These are occurrence records of every kind GBIF holds, from the years 1500 to 2026, not tracked individuals (by GBIF's basisOfRecord: HUMAN_OBSERVATION 2607222501, PRESERVED_SPECIMEN 89994928, MATERIAL_SAMPLE 53818030, MACHINE_OBSERVATION 41180416, OCCURRENCE 14870368, OBSERVATION 12757725, FOSSIL_SPECIMEN 3482374, MATERIAL_CITATION 2452743, LIVING_SPECIMEN 660524); they show where people have recorded animals as much as where animals are.",
+ "license": "Per record. GBIF's occurrence search reports these licences for the records the map draws (georeferenced, present, no geospatial issue): CC_BY_4_0 2180323852 records, CC_BY_NC_4_0 432157697 records, CC0_1_0 213958060 records. The map tile and capabilities responses carry no licence statement of their own.",
+ "licenseRecordCounts": {
+  "CC_BY_4_0": 2180323852,
+  "CC_BY_NC_4_0": 432157697,
+  "CC0_1_0": 213958060
+ },
+ "basisOfRecordCounts": {
+  "HUMAN_OBSERVATION": 2607222501,
+  "PRESERVED_SPECIMEN": 89994928,
+  "MATERIAL_SAMPLE": 53818030,
+  "MACHINE_OBSERVATION": 41180416,
+  "OCCURRENCE": 14870368,
+  "OBSERVATION": 12757725,
+  "FOSSIL_SPECIMEN": 3482374,
+  "MATERIAL_CITATION": 2452743,
+  "LIVING_SPECIMEN": 660524
+ },
+ "tileStats": {
+  "tiles": 32,
+  "emptyTiles": 0,
+  "tileBytes": 50827112,
+  "features": 3350928,
+  "bufferCopiesIgnored": 1185623,
+  "bufferCopiesMismatching": 0,
+  "southEdgeFeatures": 5,
+  "southEdgeRecords": 209,
+  "unexplainedFeatures": 0
+ },
+ "alphaLegend": [
+  {
+   "alpha": 12,
+   "minRecords": 1,
+   "maxRecords": 1,
+   "cells": 510816
+  },
+  {
+   "alpha": 20,
+   "minRecords": 2,
+   "maxRecords": 2,
+   "cells": 223103
+  },
+  {
+   "alpha": 24,
+   "minRecords": 3,
+   "maxRecords": 3,
+   "cells": 132935
+  },
+  {
+   "alpha": 28,
+   "minRecords": 4,
+   "maxRecords": 4,
+   "cells": 94656
+  },
+  {
+   "alpha": 32,
+   "minRecords": 5,
+   "maxRecords": 5,
+   "cells": 69598
+  },
+  {
+   "alpha": 34,
+   "minRecords": 6,
+   "maxRecords": 6,
+   "cells": 57200
+  },
+  {
+   "alpha": 36,
+   "minRecords": 7,
+   "maxRecords": 7,
+   "cells": 46287
+  },
+  {
+   "alpha": 38,
+   "minRecords": 8,
+   "maxRecords": 8,
+   "cells": 40117
+  },
+  {
+   "alpha": 40,
+   "minRecords": 9,
+   "maxRecords": 9,
+   "cells": 35148
+  },
+  {
+   "alpha": 42,
+   "minRecords": 10,
+   "maxRecords": 10,
+   "cells": 30938
+  },
+  {
+   "alpha": 44,
+   "minRecords": 11,
+   "maxRecords": 12,
+   "cells": 51218
+  },
+  {
+   "alpha": 46,
+   "minRecords": 13,
+   "maxRecords": 13,
+   "cells": 21414
+  },
+  {
+   "alpha": 48,
+   "minRecords": 14,
+   "maxRecords": 15,
+   "cells": 37546
+  },
+  {
+   "alpha": 50,
+   "minRecords": 16,
+   "maxRecords": 17,
+   "cells": 30912
+  },
+  {
+   "alpha": 52,
+   "minRecords": 18,
+   "maxRecords": 20,
+   "cells": 38411
+  },
+  {
+   "alpha": 54,
+   "minRecords": 21,
+   "maxRecords": 22,
+   "cells": 21105
+  },
+  {
+   "alpha": 56,
+   "minRecords": 23,
+   "maxRecords": 25,
+   "cells": 28064
+  },
+  {
+   "alpha": 58,
+   "minRecords": 26,
+   "maxRecords": 29,
+   "cells": 31116
+  },
+  {
+   "alpha": 60,
+   "minRecords": 30,
+   "maxRecords": 32,
+   "cells": 20344
+  },
+  {
+   "alpha": 62,
+   "minRecords": 33,
+   "maxRecords": 37,
+   "cells": 28480
+  },
+  {
+   "alpha": 64,
+   "minRecords": 38,
+   "maxRecords": 41,
+   "cells": 19664
+  },
+  {
+   "alpha": 66,
+   "minRecords": 42,
+   "maxRecords": 47,
+   "cells": 25485
+  },
+  {
+   "alpha": 68,
+   "minRecords": 48,
+   "maxRecords": 53,
+   "cells": 21797
+  },
+  {
+   "alpha": 70,
+   "minRecords": 54,
+   "maxRecords": 59,
+   "cells": 18895
+  },
+  {
+   "alpha": 72,
+   "minRecords": 60,
+   "maxRecords": 67,
+   "cells": 21947
+  },
+  {
+   "alpha": 74,
+   "minRecords": 68,
+   "maxRecords": 75,
+   "cells": 19047
+  },
+  {
+   "alpha": 76,
+   "minRecords": 76,
+   "maxRecords": 85,
+   "cells": 20670
+  },
+  {
+   "alpha": 78,
+   "minRecords": 86,
+   "maxRecords": 96,
+   "cells": 19469
+  },
+  {
+   "alpha": 80,
+   "minRecords": 97,
+   "maxRecords": 108,
+   "cells": 18383
+  },
+  {
+   "alpha": 82,
+   "minRecords": 109,
+   "maxRecords": 121,
+   "cells": 17123
+  },
+  {
+   "alpha": 84,
+   "minRecords": 122,
+   "maxRecords": 137,
+   "cells": 18438
+  },
+  {
+   "alpha": 86,
+   "minRecords": 138,
+   "maxRecords": 154,
+   "cells": 17060
+  },
+  {
+   "alpha": 88,
+   "minRecords": 155,
+   "maxRecords": 173,
+   "cells": 16283
+  },
+  {
+   "alpha": 90,
+   "minRecords": 174,
+   "maxRecords": 195,
+   "cells": 16146
+  },
+  {
+   "alpha": 92,
+   "minRecords": 196,
+   "maxRecords": 220,
+   "cells": 15915
+  },
+  {
+   "alpha": 94,
+   "minRecords": 221,
+   "maxRecords": 247,
+   "cells": 14591
+  },
+  {
+   "alpha": 96,
+   "minRecords": 248,
+   "maxRecords": 278,
+   "cells": 14504
+  },
+  {
+   "alpha": 98,
+   "minRecords": 279,
+   "maxRecords": 313,
+   "cells": 14008
+  },
+  {
+   "alpha": 100,
+   "minRecords": 314,
+   "maxRecords": 352,
+   "cells": 13349
+  },
+  {
+   "alpha": 102,
+   "minRecords": 353,
+   "maxRecords": 396,
+   "cells": 13081
+  },
+  {
+   "alpha": 104,
+   "minRecords": 397,
+   "maxRecords": 446,
+   "cells": 12715
+  },
+  {
+   "alpha": 106,
+   "minRecords": 447,
+   "maxRecords": 501,
+   "cells": 11954
+  },
+  {
+   "alpha": 108,
+   "minRecords": 502,
+   "maxRecords": 564,
+   "cells": 11943
+  },
+  {
+   "alpha": 110,
+   "minRecords": 565,
+   "maxRecords": 635,
+   "cells": 11457
+  },
+  {
+   "alpha": 112,
+   "minRecords": 636,
+   "maxRecords": 714,
+   "cells": 11070
+  },
+  {
+   "alpha": 114,
+   "minRecords": 715,
+   "maxRecords": 803,
+   "cells": 10749
+  },
+  {
+   "alpha": 116,
+   "minRecords": 804,
+   "maxRecords": 903,
+   "cells": 10637
+  },
+  {
+   "alpha": 118,
+   "minRecords": 904,
+   "maxRecords": 1016,
+   "cells": 9918
+  },
+  {
+   "alpha": 120,
+   "minRecords": 1017,
+   "maxRecords": 1142,
+   "cells": 9671
+  },
+  {
+   "alpha": 122,
+   "minRecords": 1143,
+   "maxRecords": 1285,
+   "cells": 9253
+  },
+  {
+   "alpha": 124,
+   "minRecords": 1286,
+   "maxRecords": 1445,
+   "cells": 8929
+  },
+  {
+   "alpha": 126,
+   "minRecords": 1446,
+   "maxRecords": 1625,
+   "cells": 8508
+  },
+  {
+   "alpha": 129,
+   "minRecords": 1626,
+   "maxRecords": 1828,
+   "cells": 8150
+  },
+  {
+   "alpha": 131,
+   "minRecords": 1829,
+   "maxRecords": 2055,
+   "cells": 8044
+  },
+  {
+   "alpha": 133,
+   "minRecords": 2056,
+   "maxRecords": 2311,
+   "cells": 7427
+  },
+  {
+   "alpha": 135,
+   "minRecords": 2312,
+   "maxRecords": 2599,
+   "cells": 7249
+  },
+  {
+   "alpha": 137,
+   "minRecords": 2600,
+   "maxRecords": 2923,
+   "cells": 6838
+  },
+  {
+   "alpha": 139,
+   "minRecords": 2924,
+   "maxRecords": 3288,
+   "cells": 6515
+  },
+  {
+   "alpha": 141,
+   "minRecords": 3289,
+   "maxRecords": 3697,
+   "cells": 6050
+  },
+  {
+   "alpha": 143,
+   "minRecords": 3698,
+   "maxRecords": 4158,
+   "cells": 5899
+  },
+  {
+   "alpha": 145,
+   "minRecords": 4159,
+   "maxRecords": 4676,
+   "cells": 5453
+  },
+  {
+   "alpha": 147,
+   "minRecords": 4677,
+   "maxRecords": 5258,
+   "cells": 5245
+  },
+  {
+   "alpha": 149,
+   "minRecords": 5259,
+   "maxRecords": 5913,
+   "cells": 4855
+  },
+  {
+   "alpha": 151,
+   "minRecords": 5914,
+   "maxRecords": 6650,
+   "cells": 4708
+  },
+  {
+   "alpha": 153,
+   "minRecords": 6651,
+   "maxRecords": 7478,
+   "cells": 4344
+  },
+  {
+   "alpha": 155,
+   "minRecords": 7479,
+   "maxRecords": 8410,
+   "cells": 4077
+  },
+  {
+   "alpha": 157,
+   "minRecords": 8411,
+   "maxRecords": 9457,
+   "cells": 3747
+  },
+  {
+   "alpha": 159,
+   "minRecords": 9458,
+   "maxRecords": 10635,
+   "cells": 3614
+  },
+  {
+   "alpha": 161,
+   "minRecords": 10636,
+   "maxRecords": 11960,
+   "cells": 3325
+  },
+  {
+   "alpha": 163,
+   "minRecords": 11961,
+   "maxRecords": 13449,
+   "cells": 3161
+  },
+  {
+   "alpha": 165,
+   "minRecords": 13450,
+   "maxRecords": 15124,
+   "cells": 2926
+  },
+  {
+   "alpha": 167,
+   "minRecords": 15125,
+   "maxRecords": 17008,
+   "cells": 2727
+  },
+  {
+   "alpha": 169,
+   "minRecords": 17009,
+   "maxRecords": 19126,
+   "cells": 2682
+  },
+  {
+   "alpha": 171,
+   "minRecords": 19127,
+   "maxRecords": 21508,
+   "cells": 2412
+  },
+  {
+   "alpha": 173,
+   "minRecords": 21509,
+   "maxRecords": 24187,
+   "cells": 2212
+  },
+  {
+   "alpha": 175,
+   "minRecords": 24188,
+   "maxRecords": 27199,
+   "cells": 2041
+  },
+  {
+   "alpha": 177,
+   "minRecords": 27200,
+   "maxRecords": 30587,
+   "cells": 1901
+  },
+  {
+   "alpha": 179,
+   "minRecords": 30588,
+   "maxRecords": 34396,
+   "cells": 1726
+  },
+  {
+   "alpha": 181,
+   "minRecords": 34397,
+   "maxRecords": 38680,
+   "cells": 1628
+  },
+  {
+   "alpha": 183,
+   "minRecords": 38681,
+   "maxRecords": 43497,
+   "cells": 1518
+  },
+  {
+   "alpha": 185,
+   "minRecords": 43498,
+   "maxRecords": 48914,
+   "cells": 1404
+  },
+  {
+   "alpha": 187,
+   "minRecords": 48915,
+   "maxRecords": 55005,
+   "cells": 1293
+  },
+  {
+   "alpha": 189,
+   "minRecords": 55006,
+   "maxRecords": 61856,
+   "cells": 1227
+  },
+  {
+   "alpha": 191,
+   "minRecords": 61857,
+   "maxRecords": 69559,
+   "cells": 1045
+  },
+  {
+   "alpha": 193,
+   "minRecords": 69560,
+   "maxRecords": 78221,
+   "cells": 962
+  },
+  {
+   "alpha": 195,
+   "minRecords": 78222,
+   "maxRecords": 87963,
+   "cells": 911
+  },
+  {
+   "alpha": 197,
+   "minRecords": 87964,
+   "maxRecords": 98917,
+   "cells": 807
+  },
+  {
+   "alpha": 199,
+   "minRecords": 98918,
+   "maxRecords": 111236,
+   "cells": 741
+  },
+  {
+   "alpha": 201,
+   "minRecords": 111237,
+   "maxRecords": 125089,
+   "cells": 618
+  },
+  {
+   "alpha": 203,
+   "minRecords": 125090,
+   "maxRecords": 140667,
+   "cells": 596
+  },
+  {
+   "alpha": 205,
+   "minRecords": 140668,
+   "maxRecords": 158184,
+   "cells": 481
+  },
+  {
+   "alpha": 207,
+   "minRecords": 158185,
+   "maxRecords": 177884,
+   "cells": 406
+  },
+  {
+   "alpha": 209,
+   "minRecords": 177885,
+   "maxRecords": 200036,
+   "cells": 368
+  },
+  {
+   "alpha": 211,
+   "minRecords": 200037,
+   "maxRecords": 224948,
+   "cells": 334
+  },
+  {
+   "alpha": 213,
+   "minRecords": 224949,
+   "maxRecords": 252961,
+   "cells": 269
+  },
+  {
+   "alpha": 215,
+   "minRecords": 252962,
+   "maxRecords": 284464,
+   "cells": 219
+  },
+  {
+   "alpha": 217,
+   "minRecords": 284465,
+   "maxRecords": 319889,
+   "cells": 202
+  },
+  {
+   "alpha": 219,
+   "minRecords": 319890,
+   "maxRecords": 359726,
+   "cells": 168
+  },
+  {
+   "alpha": 221,
+   "minRecords": 359727,
+   "maxRecords": 404524,
+   "cells": 163
+  },
+  {
+   "alpha": 223,
+   "minRecords": 404525,
+   "maxRecords": 454900,
+   "cells": 104
+  },
+  {
+   "alpha": 225,
+   "minRecords": 454901,
+   "maxRecords": 511551,
+   "cells": 100
+  },
+  {
+   "alpha": 227,
+   "minRecords": 511552,
+   "maxRecords": 575256,
+   "cells": 85
+  },
+  {
+   "alpha": 229,
+   "minRecords": 575257,
+   "maxRecords": 646895,
+   "cells": 55
+  },
+  {
+   "alpha": 231,
+   "minRecords": 646896,
+   "maxRecords": 727455,
+   "cells": 57
+  },
+  {
+   "alpha": 233,
+   "minRecords": 727456,
+   "maxRecords": 818047,
+   "cells": 48
+  },
+  {
+   "alpha": 235,
+   "minRecords": 818048,
+   "maxRecords": 919921,
+   "cells": 25
+  },
+  {
+   "alpha": 237,
+   "minRecords": 919922,
+   "maxRecords": 1034482,
+   "cells": 23
+  },
+  {
+   "alpha": 239,
+   "minRecords": 1034483,
+   "maxRecords": 1163309,
+   "cells": 16
+  },
+  {
+   "alpha": 241,
+   "minRecords": 1163310,
+   "maxRecords": 1308180,
+   "cells": 10
+  },
+  {
+   "alpha": 243,
+   "minRecords": 1308181,
+   "maxRecords": 1471092,
+   "cells": 7
+  },
+  {
+   "alpha": 245,
+   "minRecords": 1471093,
+   "maxRecords": 1654291,
+   "cells": 4
+  },
+  {
+   "alpha": 247,
+   "minRecords": 1654292,
+   "maxRecords": 1860305,
+   "cells": 6
+  },
+  {
+   "alpha": 249,
+   "minRecords": 1860306,
+   "maxRecords": 2091975,
+   "cells": 2
+  },
+  {
+   "alpha": 251,
+   "minRecords": 2091976,
+   "maxRecords": 2352495,
+   "cells": 2
+  },
+  {
+   "alpha": 253,
+   "minRecords": 2352496,
+   "maxRecords": 2645459,
+   "cells": 1
+  },
+  {
+   "alpha": 255,
+   "minRecords": 2645460,
+   "maxRecords": 2974907,
+   "cells": 5
+  }
+ ],
+ "alignmentChecks": [
+  {
+   "place": "London",
+   "lat": 51.5,
+   "lon": -0.1,
+   "expect": "dense",
+   "col": 2046,
+   "row": 438,
+   "cellBounds": {
+    "west": -0.17578125,
+    "east": -0.087890625,
+    "south": 51.416015625,
+    "north": 51.50390625
+   },
+   "records": 314845,
+   "alpha": 217,
+   "searchApiRecordsInCell": 314845,
+   "records5x5": 5942342,
+   "maxAlpha5x5": 229
+  },
+  {
+   "place": "New York",
+   "lat": 40.7,
+   "lon": -74.0,
+   "expect": "dense",
+   "col": 1206,
+   "row": 560,
+   "cellBounds": {
+    "west": -74.00390625,
+    "east": -73.916015625,
+    "south": 40.693359375,
+    "north": 40.78125
+   },
+   "records": 2924505,
+   "alpha": 255,
+   "searchApiRecordsInCell": 2924505,
+   "records5x5": 14693216,
+   "maxAlpha5x5": 255
+  },
+  {
+   "place": "Sydney",
+   "lat": -33.9,
+   "lon": 151.2,
+   "expect": "dense",
+   "col": 3768,
+   "row": 1409,
+   "cellBounds": {
+    "west": 151.171875,
+    "east": 151.259765625,
+    "south": -33.92578125,
+    "north": -33.837890625
+   },
+   "records": 696066,
+   "alpha": 231,
+   "searchApiRecordsInCell": 696066,
+   "records5x5": 4898166,
+   "maxAlpha5x5": 231
+  },
+  {
+   "place": "central Sahara",
+   "lat": 23.0,
+   "lon": 12.0,
+   "expect": "sparse",
+   "col": 2184,
+   "row": 762,
+   "cellBounds": {
+    "west": 11.953125,
+    "east": 12.041015625,
+    "south": 22.939453125,
+    "north": 23.02734375
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0,
+   "records5x5": 0,
+   "maxAlpha5x5": 0
+  },
+  {
+   "place": "mid South Pacific",
+   "lat": -40.0,
+   "lon": -130.0,
+   "expect": "sparse",
+   "col": 568,
+   "row": 1479,
+   "cellBounds": {
+    "west": -130.078125,
+    "east": -129.990234375,
+    "south": -40.078125,
+    "north": -39.990234375
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0,
+   "records5x5": 1,
+   "maxAlpha5x5": 12
+  }
+ ],
+ "randomCellChecks": [
+  {
+   "col": 150,
+   "row": 561,
+   "cellBounds": {
+    "west": -166.81640625,
+    "east": -166.728515625,
+    "south": 40.60546875,
+    "north": 40.693359375
+   },
+   "records": 1,
+   "alpha": 12,
+   "searchApiRecordsInCell": 1
+  },
+  {
+   "col": 1289,
+   "row": 909,
+   "cellBounds": {
+    "west": -66.708984375,
+    "east": -66.62109375,
+    "south": 10.01953125,
+    "north": 10.107421875
+   },
+   "records": 1,
+   "alpha": 12,
+   "searchApiRecordsInCell": 1
+  },
+  {
+   "col": 2911,
+   "row": 575,
+   "cellBounds": {
+    "west": 75.849609375,
+    "east": 75.9375,
+    "south": 39.375,
+    "north": 39.462890625
+   },
+   "records": 5,
+   "alpha": 32,
+   "searchApiRecordsInCell": 5
+  },
+  {
+   "col": 3185,
+   "row": 830,
+   "cellBounds": {
+    "west": 99.931640625,
+    "east": 100.01953125,
+    "south": 16.962890625,
+    "north": 17.05078125
+   },
+   "records": 263,
+   "alpha": 96,
+   "searchApiRecordsInCell": 263
+  },
+  {
+   "col": 1251,
+   "row": 680,
+   "cellBounds": {
+    "west": -70.048828125,
+    "east": -69.9609375,
+    "south": 30.146484375,
+    "north": 30.234375
+   },
+   "records": 4,
+   "alpha": 28,
+   "searchApiRecordsInCell": 4
+  },
+  {
+   "col": 219,
+   "row": 609,
+   "cellBounds": {
+    "west": -160.751953125,
+    "east": -160.6640625,
+    "south": 36.38671875,
+    "north": 36.474609375
+   },
+   "records": 3,
+   "alpha": 24,
+   "searchApiRecordsInCell": 3
+  },
+  {
+   "col": 2496,
+   "row": 405,
+   "cellBounds": {
+    "west": 39.375,
+    "east": 39.462890625,
+    "south": 54.31640625,
+    "north": 54.404296875
+   },
+   "records": 124,
+   "alpha": 84,
+   "searchApiRecordsInCell": 124
+  },
+  {
+   "col": 690,
+   "row": 445,
+   "cellBounds": {
+    "west": -119.35546875,
+    "east": -119.267578125,
+    "south": 50.80078125,
+    "north": 50.888671875
+   },
+   "records": 6688,
+   "alpha": 153,
+   "searchApiRecordsInCell": 6688
+  },
+  {
+   "col": 2136,
+   "row": 812,
+   "cellBounds": {
+    "west": 7.734375,
+    "east": 7.822265625,
+    "south": 18.544921875,
+    "north": 18.6328125
+   },
+   "records": 4,
+   "alpha": 28,
+   "searchApiRecordsInCell": 4
+  },
+  {
+   "col": 2894,
+   "row": 557,
+   "cellBounds": {
+    "west": 74.35546875,
+    "east": 74.443359375,
+    "south": 40.95703125,
+    "north": 41.044921875
+   },
+   "records": 1,
+   "alpha": 12,
+   "searchApiRecordsInCell": 1
+  },
+  {
+   "col": 3761,
+   "row": 1289,
+   "cellBounds": {
+    "west": 150.556640625,
+    "east": 150.64453125,
+    "south": -23.37890625,
+    "north": -23.291015625
+   },
+   "records": 3752,
+   "alpha": 143,
+   "searchApiRecordsInCell": 3752
+  },
+  {
+   "col": 2086,
+   "row": 327,
+   "cellBounds": {
+    "west": 3.33984375,
+    "east": 3.427734375,
+    "south": 61.171875,
+    "north": 61.259765625
+   },
+   "records": 1169,
+   "alpha": 122,
+   "searchApiRecordsInCell": 1169
+  },
+  {
+   "col": 2626,
+   "row": 1249,
+   "cellBounds": {
+    "west": 50.80078125,
+    "east": 50.888671875,
+    "south": -19.86328125,
+    "north": -19.775390625
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  },
+  {
+   "col": 2,
+   "row": 446,
+   "cellBounds": {
+    "west": -179.82421875,
+    "east": -179.736328125,
+    "south": 50.712890625,
+    "north": 50.80078125
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  },
+  {
+   "col": 3715,
+   "row": 1789,
+   "cellBounds": {
+    "west": 146.513671875,
+    "east": 146.6015625,
+    "south": -67.32421875,
+    "north": -67.236328125
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  },
+  {
+   "col": 816,
+   "row": 1880,
+   "cellBounds": {
+    "west": -108.28125,
+    "east": -108.193359375,
+    "south": -75.322265625,
+    "north": -75.234375
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  },
+  {
+   "col": 3689,
+   "row": 207,
+   "cellBounds": {
+    "west": 144.228515625,
+    "east": 144.31640625,
+    "south": 71.71875,
+    "north": 71.806640625
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  },
+  {
+   "col": 1750,
+   "row": 871,
+   "cellBounds": {
+    "west": -26.19140625,
+    "east": -26.103515625,
+    "south": 13.359375,
+    "north": 13.447265625
+   },
+   "records": 0,
+   "alpha": 0,
+   "searchApiRecordsInCell": 0
+  }
+ ],
+ "edgeChecks": {
+  "firstColumnRecords": 23559,
+  "searchLonMinus180ToFirstCellEdge": 22375,
+  "searchLonExactly180": 1184,
+  "lastColumnRecords": 14293,
+  "searchLonLastCellEdgeTo180": 15477,
+  "firstRowRecords": 267,
+  "searchLatFirstRowTo90": 267,
+  "lastRowRecords": 212,
+  "searchLatMinus90ToLastRow": 212,
+  "searchLatExactlyMinus90": 209
+ },
+ "fetchedAt": "2026-12-01T20:18:49Z",
+ "requests": 33,
+ "cacheHits": 33
+}

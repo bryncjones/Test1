@@ -1,0 +1,6 @@
+.cache/
+node_modules/
+__pycache__/
+*.pyc
+# Raw per-platform fetch results. tools/fetch_*.py regenerate them; tools/build.py turns them into the files the page loads.
+data/src/

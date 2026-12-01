@@ -1,0 +1,1222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tagged Earth</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="A globe of tracked animals from open wildlife-data platforms, each at its last published position.">
+<meta name="theme-color" content="#060a14">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,wght@1,400;1,500&display=swap">
+<style>
+/* Layout: a full-bleed globe. One glass console docks right on wide screens and becomes a bottom sheet on phones.
+   Instrument readouts (cursor position, scale) sit bottom-left. One dark look by choice: the page is a planet in space. */
+:root {
+  color-scheme: dark;
+  --space: #060a14;
+  --panel: rgba(10, 16, 30, 0.86);
+  --panel-solid: #0c1322;
+  --raise: rgba(237, 241, 247, 0.06);
+  --raise-2: rgba(237, 241, 247, 0.11);
+  --ink: #edf1f7;
+  --muted: #a3afc4;
+  --faint: #76839b;
+  --line: rgba(237, 241, 247, 0.14);
+  /* Three realm hues: the largest set that stays distinguishable for colour-blind viewers when any two marks can touch. */
+  --air: #d28e05;
+  --land: #e24d8b;
+  --water: #338ced;
+  --unknown: #8d97aa;
+  --focus: #b9dcff;
+  --good: #0aac23;
+  --warning: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --font-sci: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --console-w: 392px;
+  --sheet-peek: 168px;
+}
+html, body { height: 100%; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--space);
+  color: var(--ink);
+  font: 400 14px/1.45 var(--font-display);
+  -webkit-font-smoothing: antialiased;
+}
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+a { color: var(--ink); text-underline-offset: 3px; text-decoration-color: var(--faint); }
+a:hover { text-decoration-color: var(--ink); }
+
+#globe { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#globe.dragging { cursor: grabbing; }
+#globe.over { cursor: pointer; }
+
+/* Brand: top-left, over the globe */
+.brand {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 18px);
+  left: max(16px, env(safe-area-inset-left, 0px));
+  max-width: min(440px, calc(100% - var(--console-w) - 64px));
+  pointer-events: none;
+  text-shadow: 0 1px 12px rgba(4, 8, 16, 0.9);
+}
+.brand h1 { margin: 0; font: 700 clamp(1.7rem, 3.2vw, 2.5rem)/0.95 var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
+.brand p { margin: 8px 0 0; color: var(--muted); font-size: 0.92rem; max-width: 34ch; text-wrap: pretty; }
+
+/* Console */
+.console {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: max(12px, env(safe-area-inset-right, 0px));
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  width: var(--console-w);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+  overflow: hidden;
+}
+.sheet-handle { display: none; }
+.console-head { padding: 14px 16px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
+.tally { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; }
+.tally .big { font: 600 1.55rem/1 var(--font-display); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.tally .unit { color: var(--muted); font-size: 0.82rem; margin-left: 6px; }
+.tally .sub { flex-basis: 100%; color: var(--muted); font-size: 0.8rem; }
+.search input {
+  width: 100%; box-sizing: border-box;
+  padding: 9px 12px; border-radius: 9px;
+  background: var(--raise); border: 1px solid var(--line);
+}
+.search input::placeholder { color: var(--faint); }
+.console-body { overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px 18px; display: grid; gap: 4px; align-content: start; min-height: 0; flex: 1; }
+.block { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
+.block:last-child { border-bottom: 0; }
+.block > h2, .card h2 { margin: 0; }
+.eyebrow { font: 500 0.7rem/1.2 var(--font-data); letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); margin: 0; }
+
+/* Active filter chips */
+.active-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-x { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 99px; background: var(--raise-2); border: 1px solid var(--line); font-size: 0.82rem; max-width: 100%; }
+.chip-x span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-x button { border: 0; background: transparent; padding: 0 4px; line-height: 1; font-size: 1rem; color: var(--muted); }
+
+/* Lists of animals and species */
+.rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.row-btn {
+  width: 100%; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  text-align: left; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent;
+}
+.row-btn:hover, .row-btn[aria-current="true"] { background: var(--raise); }
+.row-btn .names { min-width: 0; display: grid; }
+.row-btn .n1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-btn .n2 { color: var(--muted); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-btn .num { color: var(--muted); font: 400 0.78rem var(--font-data); font-variant-numeric: tabular-nums; }
+.sci { font-family: var(--font-sci); font-style: italic; font-size: 1.04em; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--unknown)); box-shadow: 0 0 0 2px rgba(4, 8, 16, 0.8); justify-self: center; }
+.dot.live { box-shadow: 0 0 0 2px #f7f9fc; }
+.dot.ring { background: transparent; border: 2px solid var(--c, var(--unknown)); box-sizing: border-box; box-shadow: none; }
+
+/* Selected animal card */
+.card { display: grid; gap: 12px; padding: 14px 0 14px; border-bottom: 1px solid var(--line); }
+.card-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.card h2 { font: 600 1.3rem/1.12 var(--font-display); letter-spacing: -0.01em; text-wrap: balance; }
+.card .sci-line { color: var(--muted); font-size: 1rem; margin-top: 3px; }
+.icon-btn { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); display: grid; place-items: center; line-height: 1; font-size: 1.05rem; }
+.icon-btn:hover { background: var(--raise-2); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); font-size: 0.78rem; color: var(--ink); }
+.tag .dot { width: 8px; height: 8px; box-shadow: none; }
+.facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 9px 12px; margin: 0; }
+.facts dt { color: var(--faint); font: 500 0.7rem/1.5 var(--font-data); letter-spacing: 0.07em; text-transform: uppercase; padding-top: 1px; }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.facts .data { font-family: var(--font-data); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+.facts .note { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+.coords { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn { padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); font-size: 0.84rem; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.btn:hover { background: var(--raise-2); }
+.btn.small { padding: 2px 8px; font-size: 0.76rem; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Filters */
+.layer { display: grid; grid-template-columns: auto 12px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 4px 0; }
+.layer input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
+.layer .lname { min-width: 0; }
+.layer .lsub { display: block; color: var(--muted); font-size: 0.78rem; }
+.layer .num { color: var(--muted); font: 400 0.78rem var(--font-data); font-variant-numeric: tabular-nums; }
+.realm { display: grid; gap: 6px; }
+.realm-head { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 9px; align-items: center; font-weight: 500; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 21px; }
+.chip { padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); background: transparent; font-size: 0.8rem; color: var(--muted); }
+.chip .num { font: 400 0.72rem var(--font-data); margin-left: 5px; opacity: 0.85; }
+.chip[aria-pressed="true"] { background: var(--raise-2); color: var(--ink); border-color: rgba(237, 241, 247, 0.3); }
+.chip:disabled { opacity: 0.35; cursor: default; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 7px 4px; font-size: 0.8rem; color: var(--muted); border-left: 1px solid var(--line); }
+.seg button:first-child { border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--raise-2); color: var(--ink); }
+.legend-note { color: var(--muted); font-size: 0.8rem; margin: 0; }
+.legend-note .dot { display: inline-block; vertical-align: -1px; margin: 0 7px 0 3px; }
+
+/* About */
+details.about { padding: 12px 0; }
+details.about summary { cursor: pointer; font-weight: 500; }
+.about-body { display: grid; gap: 14px; padding-top: 12px; color: var(--muted); font-size: 0.86rem; }
+.about-body h3 { margin: 0 0 4px; color: var(--ink); font: 600 0.92rem var(--font-display); }
+.about-body p { margin: 0 0 6px; max-width: 62ch; }
+.about-body ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.src-meta { font: 400 0.76rem var(--font-data); color: var(--faint); }
+
+/* Instruments: bottom-left */
+.instruments {
+  position: fixed;
+  left: max(16px, env(safe-area-inset-left, 0px));
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  display: grid; gap: 8px; justify-items: start;
+  font: 400 0.76rem/1.3 var(--font-data); color: var(--muted);
+  text-shadow: 0 1px 8px rgba(4, 8, 16, 0.95);
+  pointer-events: none;
+}
+.instruments > * { pointer-events: auto; }
+.zoom { display: grid; grid-auto-flow: column; gap: 6px; }
+.zoom .icon-btn { background: var(--panel); font-family: var(--font-data); }
+.scale { display: grid; gap: 3px; }
+.scale .bar { height: 5px; border: 1px solid var(--muted); border-top: 0; box-sizing: border-box; }
+.credit { max-width: 46ch; color: var(--faint); font-family: var(--font-display); font-size: 0.72rem; }
+
+.tooltip {
+  position: fixed; left: 0; top: 0; z-index: 5; pointer-events: none;
+  max-width: 280px; padding: 7px 10px; border-radius: 9px;
+  background: var(--panel-solid); border: 1px solid var(--line);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  display: grid; gap: 1px; font-size: 0.84rem;
+}
+.tooltip .t2 { color: var(--muted); font-size: 0.78rem; }
+.status { color: var(--muted); font-size: 0.86rem; }
+.status.error { color: var(--serious); }
+
+@media (max-width: 760px) {
+  .brand { max-width: calc(100% - 32px); top: calc(env(safe-area-inset-top, 0px) + 12px); }
+  .brand h1 { font-size: 1.5rem; }
+  .brand p { font-size: 0.82rem; margin-top: 4px; }
+  .console {
+    top: auto; left: 0; right: 0; bottom: 0; width: auto;
+    height: min(74%, 620px);
+    border-radius: 16px 16px 0 0; border-width: 1px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    transform: translateY(calc(100% - var(--sheet-peek) - env(safe-area-inset-bottom, 0px)));
+    transition: transform 0.28s ease;
+  }
+  .console.open { transform: none; }
+  .sheet-handle { display: grid; place-items: center; width: 100%; height: 22px; border: 0; background: transparent; padding: 0; }
+  .sheet-handle .grip { width: 38px; height: 4px; border-radius: 4px; background: var(--faint); }
+  .console-head { padding: 2px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px)); }
+  .console-body { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .instruments { bottom: calc(var(--sheet-peek) + env(safe-area-inset-bottom, 0px) + 10px); }
+  .credit { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .console { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="globe" tabindex="0" aria-label="Globe of tracked animals. Drag to turn it, scroll or pinch to zoom, arrow keys to turn, plus and minus to zoom. Every animal is also reachable from the search box and the lists in the panel."></canvas>
+
+<header class="brand">
+  <h1>Tagged Earth</h1>
+  <p>Tracked animals from open data platforms, each at its last published position.</p>
+</header>
+
+<div class="instruments" id="instruments">
+  <div class="zoom" role="group" aria-label="Zoom">
+    <button class="icon-btn" id="zoomIn" type="button" aria-label="Zoom in">+</button>
+    <button class="icon-btn" id="zoomOut" type="button" aria-label="Zoom out">&minus;</button>
+    <button class="icon-btn" id="zoomHome" type="button" aria-label="Show the whole globe" title="Whole globe">&#9675;</button>
+  </div>
+  <div id="cursorLL" aria-hidden="true">&nbsp;</div>
+  <div class="scale" id="scale" hidden><div class="bar" id="scaleBar"></div><span id="scaleLabel"></span></div>
+  <div class="credit" id="credit">Earth image: NASA Blue Marble. Coastlines and borders: Natural Earth.</div>
+</div>
+
+<aside class="console" id="console" aria-label="Animals, filters and sources">
+  <button class="sheet-handle" id="sheetToggle" type="button" aria-expanded="false" aria-controls="consoleBody"><span class="grip"></span><span class="sr">Show or hide filters and details</span></button>
+  <div class="console-head">
+    <div class="tally" id="tally" aria-live="polite"><span class="status" id="status">Loading the animals&hellip;</span></div>
+    <label class="search"><span class="sr">Search a species, an animal ID or a study</span>
+      <input id="q" type="search" placeholder="Search a species, an animal ID or a study" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <div class="console-body" id="consoleBody">
+    <section class="block" id="results" hidden aria-label="Search results"></section>
+    <section class="card" id="card" hidden aria-label="Selected animal"></section>
+    <section class="block" id="here" hidden aria-label="Other animals at this spot"></section>
+    <section class="block" id="activeBlock" hidden aria-label="Active filters"><div class="active-filters" id="active"></div></section>
+
+    <section class="block" aria-labelledby="h-kind">
+      <h2 class="eyebrow" id="h-kind">Kind of animal</h2>
+      <div id="realms" style="display:grid;gap:12px"></div>
+    </section>
+
+    <section class="block" aria-labelledby="h-when">
+      <h2 class="eyebrow" id="h-when">Last position recorded</h2>
+      <div class="seg" id="when" role="group" aria-labelledby="h-when"></div>
+      <p class="legend-note"><span class="dot live" style="--c:var(--muted)"></span>White rim: a fix in the last 30 days.<br><span class="dot" style="--c:var(--muted)"></span>Plain dot: older, shown where it was last recorded.</p>
+    </section>
+
+    <section class="block" aria-labelledby="h-src">
+      <h2 class="eyebrow" id="h-src">Where the data comes from</h2>
+      <div id="layers"></div>
+    </section>
+
+    <section class="block" aria-labelledby="h-how">
+      <h2 class="eyebrow" id="h-how">How the position was found</h2>
+      <div class="chips" id="methods" style="padding-left:0"></div>
+    </section>
+
+    <section class="block" aria-labelledby="h-species">
+      <h2 class="eyebrow" id="h-species">Most numerous with these filters</h2>
+      <ul class="rows" id="species"></ul>
+    </section>
+
+    <details class="about" id="about">
+      <summary>About the data and its limits</summary>
+      <div class="about-body" id="aboutBody"></div>
+    </details>
+  </div>
+</aside>
+
+<div class="tooltip" id="tip" hidden></div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- small helpers ----------
+const $ = (s, r = document) => r.querySelector(s);
+const DEG = Math.PI / 180;
+const EARTH_KM = 6371.0088; // mean Earth radius
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmtInt = (n) => n.toLocaleString('en-GB');
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Build a DOM node. Data from the platforms only ever enters the page as text, never as markup. */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(3)) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+const safeUrl = (u) => { try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : null; } catch { return null; } };
+
+/** Latitude and longitude in degrees to a point on a sphere of radius r, matching the equirectangular texture on THREE.SphereGeometry. */
+function llToArr(lat, lon, r, out, o = 0) {
+  const cp = Math.cos(lat * DEG);
+  out[o] = r * cp * Math.cos(lon * DEG);
+  out[o + 1] = r * Math.sin(lat * DEG);
+  out[o + 2] = -r * cp * Math.sin(lon * DEG);
+  return out;
+}
+const vecToLL = (v) => { const r = Math.hypot(v.x, v.y, v.z); return { lat: Math.asin(clamp(v.y / r, -1, 1)) / DEG, lon: Math.atan2(-v.z, v.x) / DEG }; };
+
+// ---------- vocabulary ----------
+const REALMS = [
+  { key: 'air', label: 'Birds', css: '--air', hex: '#d28e05' },
+  { key: 'land', label: 'Land animals', css: '--land', hex: '#e24d8b' },
+  { key: 'water', label: 'Aquatic animals', css: '--water', hex: '#338ced' },
+  { key: 'unknown', label: 'Not classified', css: '--unknown', hex: '#8d97aa' },
+];
+const GROUP_INFO = {
+  'bird': ['Birds', 0], 'land-mammal': ['Land mammals', 1], 'bat': ['Bats', 1], 'reptile': ['Land and freshwater reptiles', 1],
+  'amphibian': ['Amphibians', 1], 'land-invertebrate': ['Insects and other land invertebrates', 1],
+  'marine-mammal': ['Marine mammals', 2], 'sea-turtle': ['Sea turtles', 2], 'shark-ray': ['Sharks and rays', 2], 'fish': ['Bony fish', 2],
+  'aquatic-invertebrate': ['Aquatic invertebrates', 2], 'other': ['Not classified', 3],
+};
+const METHOD_INFO = {
+  gps: ['GPS tag', 'A GPS receiver on the animal recorded this fix.'],
+  argos: ['Argos satellite tag', 'The Argos system worked this position out from the tag’s radio signal.'],
+  geolocator: ['Light-level geolocator', 'Estimated from the timing of daylight. This is a coarse position.'],
+  acoustic: ['Acoustic tag', 'This is the position of the underwater receiver that heard the tag, not of the animal itself.'],
+  radio: ['Radio tag', 'Located by radio signal.'],
+  satellite: ['Satellite tag', 'The platform does not say whether this fix is GPS or Argos.'],
+  sighting: ['Sighting by a person', 'Where the observer reported seeing the animal. It carries no tag.'],
+  other: ['Other method', 'The platform lists another positioning method.'],
+  unknown: ['Method not stated', 'The platform does not say how this position was obtained.'],
+};
+const IUCN = { LC: 'Least Concern', NT: 'Near Threatened', VU: 'Vulnerable', EN: 'Endangered', CR: 'Critically Endangered', EW: 'Extinct in the Wild', EX: 'Extinct', DD: 'Data Deficient', NE: 'Not Evaluated' };
+const IUCN_TONE = { VU: '--warning', EN: '--serious', CR: '--critical', EW: '--critical', EX: '--critical' };
+const WINDOWS = [['Any time', 0], ['5 years', 5 * 365.25 * 86400], ['1 year', 365.25 * 86400], ['30 days', 30 * 86400]];
+const LIVE_SECONDS = 30 * 86400;
+const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+
+// ---------- scene ----------
+const canvas = $('#globe');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setClearColor(0x060a14, 1);   // the page's --space colour; an opaque canvas lets the atmosphere add light cleanly
+const scene = new THREE.Scene();
+const FOV = 35;
+const camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 100);
+let needsRender = true;
+const invalidate = () => { needsRender = true; };
+
+// Colours in the custom shaders are display-referred sRGB written straight to the canvas, so textures stay untagged.
+const texLoader = new THREE.TextureLoader();
+const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1); blank.needsUpdate = true;
+const globeMat = new THREE.ShaderMaterial({
+  uniforms: { uMap: { value: blank }, uHasMap: { value: 0 }, uDensity: { value: blank }, uDensityOn: { value: 0 }, uMute: { value: 1 } },
+  vertexShader: `varying vec2 vUv; varying vec3 vN;
+    void main(){ vUv = uv; vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform sampler2D uMap; uniform sampler2D uDensity; uniform float uHasMap; uniform float uDensityOn; uniform float uMute;
+    varying vec2 vUv; varying vec3 vN;
+    void main(){
+      vec3 c = mix(vec3(0.05, 0.09, 0.16), texture2D(uMap, vUv).rgb, uHasMap);
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      vec3 muted = mix(vec3(l), c, 0.4) * 0.6 + vec3(0.010, 0.018, 0.036);   // quieter ground so the animals read
+      c = mix(c, muted, uMute);
+      float d = texture2D(uDensity, vUv).a * uDensityOn;
+      c = mix(c, vec3(0.93, 0.96, 1.0), d * 0.72);
+      float rim = pow(1.0 - clamp(vN.z, 0.0, 1.0), 3.0);
+      c = mix(c, vec3(0.30, 0.52, 0.86), rim * 0.5);
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 160, 80), globeMat));
+
+// Atmosphere: a slightly larger shell seen from behind, brightest where it meets the limb.
+const HALO_R = 1.075;
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(HALO_R, 96, 48), new THREE.ShaderMaterial({
+  side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uEdge: { value: Math.sqrt(1 - 1 / (HALO_R * HALO_R)) } },
+  vertexShader: `varying vec3 vN; void main(){ vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uEdge; varying vec3 vN;
+    void main(){ float i = pow(clamp(-vN.z / uEdge, 0.0, 1.0), 2.6); gl_FragColor = vec4(vec3(0.32, 0.56, 0.95) * i * 0.55, 1.0); }`,
+})));
+
+// Graticule every 30 degrees.
+{
+  const pts = [], v = [];
+  const push = (lat, lon) => { llToArr(lat, lon, 1.0004, v); pts.push(v[0], v[1], v[2]); };
+  for (let lon = -180; lon < 180; lon += 30) for (let lat = -88; lat < 88; lat += 2) { push(lat, lon); push(lat + 2, lon); }
+  for (let lat = -60; lat <= 60; lat += 30) for (let lon = -180; lon < 180; lon += 2) { push(lat, lon); push(lat, lon + 2); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xbfd2f0, transparent: true, opacity: 0.07, depthWrite: false })));
+}
+
+texLoader.load('data/earth.jpg', (t) => {
+  t.colorSpace = THREE.NoColorSpace; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  globeMat.uniforms.uMap.value = t; globeMat.uniforms.uHasMap.value = 1; invalidate();
+});
+
+fetch('data/borders.json').then((r) => r.ok ? r.json() : null).then((b) => {
+  if (!b) return;
+  const add = (lines, opacity) => {
+    const pts = [], a = [], c = [];
+    for (const line of lines) {
+      let x = line[0], y = line[1];
+      for (let i = 2; i < line.length; i += 2) {
+        const nx = x + line[i], ny = y + line[i + 1];
+        llToArr(y / 100, x / 100, 1.0007, a); llToArr(ny / 100, nx / 100, 1.0007, c);
+        pts.push(a[0], a[1], a[2], c[0], c[1], c[2]);
+        x = nx; y = ny;
+      }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xdfe9fb, transparent: true, opacity, depthWrite: false })));
+  };
+  add(b.coast, 0.34); add(b.borders, 0.16); invalidate();
+}).catch(() => {});
+
+// ---------- animal marks ----------
+const POINT_R = 1.0016;
+// Marks are screen-facing sprites, so the depth buffer cannot hide them cleanly (the globe would bite into each one).
+// Each mark is instead dropped once it passes the horizon: a point p on the unit sphere is in view when p . camera > 1.
+const HORIZON = `float facing = dot(normalize(position), cameraPosition) - 1.0;
+    vFade = smoothstep(0.0, 0.012 + 0.02 * (length(cameraPosition) - 1.0), facing);`;
+const pointVertex = `attribute vec3 aColor; attribute float aState; uniform float uSize; varying vec3 vColor; varying float vState; varying float vFade;
+  void main(){
+    vColor = aColor; vState = aState;
+    ${HORIZON}
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = uSize;
+    if (aState < 0.5 || facing <= 0.0) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);   // filtered out or over the horizon: outside the clip volume
+  }`;
+const pointFragment = `uniform float uKind; uniform float uSize; varying vec3 vColor; varying float vState; varying float vFade;
+  void main(){
+    float r = length(gl_PointCoord * 2.0 - 1.0);
+    float aa = 2.4 / uSize;
+    float live = step(1.5, vState);            // a fix in the last 30 days
+    vec3 dark = vec3(0.016, 0.03, 0.06);
+    vec3 col; float alpha;
+    if (uKind < 0.5) {
+      // A tagged animal: a disc in its realm colour. A recent one wears a white rim; an older one a dark keyline only.
+      float body = 1.0 - smoothstep(0.66 - aa, 0.66, r);
+      float rim = 1.0 - smoothstep(0.88 - aa, 0.88, r);
+      float key = 1.0 - smoothstep(1.0 - aa, 1.0, r);
+      col = mix(mix(dark, mix(dark, vec3(0.97), live), rim), mix(vColor * 0.84, vColor, live), body);
+      alpha = mix(mix(key * 0.6 * live, mix(0.72, 0.96, live), rim), mix(0.94, 1.0, live), body);
+    } else {
+      // A sighting: an open ring.
+      float outer = 1.0 - smoothstep(0.92 - aa, 0.92, r);
+      float band = outer * smoothstep(0.50 - aa, 0.50, r);
+      col = mix(dark, mix(vColor * 0.84, vColor, live), band);
+      alpha = max(band * mix(0.72, 0.96, live), outer * 0.25);
+    }
+    alpha *= vFade;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+  }`;
+
+const taxa = [];            // from index.json
+let groupKeys = [], methodKeys = [];
+const layers = [];          // one per platform
+const GRID = 2, GRID_COLS = 360 / GRID, GRID_ROWS = 180 / GRID;
+const cellOf = (lat, lon) => clamp(Math.floor((lat + 90) / GRID), 0, GRID_ROWS - 1) * GRID_COLS + clamp(Math.floor((lon + 180) / GRID), 0, GRID_COLS - 1);
+
+function buildLayer(src, file) {
+  const c = file.cols, n = c.name.length;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), state = new Float32Array(n);
+  const realm = new Uint8Array(n), counts = new Uint32Array(GRID_ROWS * GRID_COLS + 1);
+  const realmRgb = REALMS.map((r) => hexToRgb(r.hex));
+  for (let i = 0; i < n; i++) {
+    llToArr(c.lat[i], c.lon[i], POINT_R, pos, i * 3);
+    const rl = GROUP_INFO[groupKeys[taxa[c.tx[i]].g]]?.[1] ?? 3;
+    realm[i] = rl; col.set(realmRgb[rl], i * 3);
+    counts[cellOf(c.lat[i], c.lon[i]) + 1]++;
+  }
+  for (let k = 1; k < counts.length; k++) counts[k] += counts[k - 1];   // prefix sums: counts[cell] is where that cell's items start
+  const fill = counts.slice(0, -1), items = new Uint32Array(n);
+  for (let i = 0; i < n; i++) items[fill[cellOf(c.lat[i], c.lon[i])]++] = i;
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aState', new THREE.BufferAttribute(state, 1));
+  const kind = src.kind === 'sighting' ? 1 : 0;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uSize: { value: 12 }, uKind: { value: kind } },
+    vertexShader: pointVertex, fragmentShader: pointFragment, transparent: true, depthWrite: false, depthTest: false,
+  });
+  const points = new THREE.Points(g, mat);
+  points.frustumCulled = false; points.renderOrder = kind ? 2 : 3;
+  scene.add(points);
+  return { src, key: src.key, kind, n, cols: c, sparse: file.sparse || {}, datasets: file.datasets, pos, state, realm, cellStart: counts, cellItems: items, points, mat, names: null, tracks: new Map() };
+}
+
+// Selection marker and track.
+const selMat = new THREE.ShaderMaterial({
+  uniforms: { uSize: { value: 34 }, uT: { value: 0 } }, transparent: true, depthWrite: false, depthTest: false,
+  vertexShader: `uniform float uSize; varying float vFade;
+    void main(){ ${HORIZON} gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = uSize; if (facing <= 0.0) gl_Position = vec4(0.0, 0.0, 2.0, 1.0); }`,
+  fragmentShader: `uniform float uT; uniform float uSize; varying float vFade;
+    void main(){ float r = length(gl_PointCoord * 2.0 - 1.0); float aa = 2.4 / uSize;
+      float ring = smoothstep(0.50 - aa, 0.50, r) * (1.0 - smoothstep(0.62, 0.62 + aa, r));
+      float pulse = smoothstep(0.66, 0.70, r) * (1.0 - smoothstep(0.70 + uT * 0.28, 0.72 + uT * 0.28, r)) * (1.0 - uT) * 0.55;
+      float a = max(ring, pulse) * vFade; if (a < 0.01) discard; gl_FragColor = vec4(vec3(1.0), a); }`,
+});
+const selGeo = new THREE.BufferGeometry(); selGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
+const selPoint = new THREE.Points(selGeo, selMat); selPoint.frustumCulled = false; selPoint.renderOrder = 6; selPoint.visible = false; scene.add(selPoint);
+const trackLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+trackLine.frustumCulled = false; trackLine.renderOrder = 4; trackLine.visible = false; scene.add(trackLine);
+const trackDotMat = new THREE.ShaderMaterial({
+  uniforms: { uSize: { value: 4 } }, transparent: true, depthWrite: false, depthTest: false,
+  vertexShader: `uniform float uSize; varying float vFade;
+    void main(){ ${HORIZON} gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = uSize; if (facing <= 0.0) gl_Position = vec4(0.0, 0.0, 2.0, 1.0); }`,
+  fragmentShader: `varying float vFade; void main(){ float r = length(gl_PointCoord * 2.0 - 1.0); float a = (1.0 - smoothstep(0.6, 1.0, r)) * 0.9 * vFade; if (a < 0.01) discard; gl_FragColor = vec4(vec3(1.0), a); }`,
+});
+const trackDots = new THREE.Points(new THREE.BufferGeometry(), trackDotMat);
+trackDots.frustumCulled = false; trackDots.renderOrder = 5; trackDots.visible = false; scene.add(trackDots);
+
+// ---------- view and controls ----------
+const sheet = $('#console'), sheetToggle = $('#sheetToggle');
+const view = { lat: 18, lon: 12, alt: 2.6, fitAlt: 2.6, vLat: 0, vLon: 0, shiftX: 0, shiftY: 0, w: 1, h: 1, touched: false, fly: null };
+const MIN_ALT = 0.012;
+const tanHalf = Math.tan(FOV * DEG / 2);
+/** Arc on the globe, in radians, covered by one CSS pixel at the point directly below the camera. */
+const radPerPx = () => view.alt * 2 * tanHalf / view.h;
+
+function layout() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const phone = matchMedia('(max-width: 760px)').matches;
+  const rect = $('#console').getBoundingClientRect();
+  const peek = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sheet-peek')) || 168;
+  const freeW = phone ? w : Math.max(200, w - rect.width - 24), freeH = phone ? Math.max(200, h - peek) : h;
+  const covered = phone ? (sheet.classList.contains('open') ? Math.min(rect.height, h * 0.74) : peek) : 0;   // what the sheet hides right now
+  view.w = w; view.h = h;
+  view.shiftX = phone ? 0 : (w - freeW) / 2;
+  view.shiftY = covered / 2;
+  const rpx = 0.44 * Math.min(freeW, freeH);              // how large the globe may be drawn, in pixels of radius
+  const fitDist = Math.sqrt(1 + (h / (2 * tanHalf * rpx)) ** 2);
+  const wasFit = !view.touched || view.alt > view.fitAlt * 0.98;
+  view.fitAlt = fitDist - 1;
+  if (wasFit) view.alt = view.fitAlt;
+  view.alt = clamp(view.alt, MIN_ALT, view.fitAlt * 1.25);
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.setViewOffset(w, h, view.shiftX, view.shiftY, w, h);
+  invalidate();
+}
+
+function updateCamera() {
+  view.lat = clamp(view.lat, -89.5, 89.5);
+  view.lon = ((view.lon + 540) % 360) - 180;
+  const d = 1 + view.alt, p = llToArr(view.lat, view.lon, d, []);
+  camera.position.set(p[0], p[1], p[2]); camera.up.set(0, 1, 0); camera.lookAt(0, 0, 0);
+  camera.near = Math.max(0.0005, view.alt * 0.3); camera.far = d + 4;
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  const zoom = view.fitAlt / view.alt, grow = clamp(0.85 + 0.16 * Math.log2(zoom), 0.85, 1.8), dpr = renderer.getPixelRatio();
+  for (const L of layers) L.mat.uniforms.uSize.value = (L.kind ? 9 : 11) * grow * dpr;
+  selMat.uniforms.uSize.value = 34 * clamp(grow, 1, 1.5) * dpr;
+  trackDotMat.uniforms.uSize.value = 4.5 * dpr;
+}
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), hitV = new THREE.Vector3();
+const unitSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+/** The point on the globe under a screen position, or null when the pointer is off the globe. */
+function screenToLL(x, y) {
+  ndc.set((x / view.w) * 2 - 1, -(y / view.h) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (!raycaster.ray.intersectSphere(unitSphere, hitV)) return null;
+  return { ...vecToLL(hitV), v: hitV.clone() };
+}
+const proj = new THREE.Vector3();
+function toScreen(x, y, z) {
+  proj.set(x, y, z).project(camera);
+  return [(proj.x + 1) / 2 * view.w, (1 - proj.y) / 2 * view.h];
+}
+
+function zoomBy(factor, x, y) {
+  const before = x == null ? null : screenToLL(x, y);
+  const old = view.alt;
+  view.alt = clamp(view.alt * factor, MIN_ALT, view.fitAlt * 1.25);
+  if (before && view.alt < old && view.alt < 1.2) {
+    // Keep the place under the pointer where it is: exact for small angles, which is where it matters.
+    const cx = view.w / 2 - view.shiftX, cy = view.h / 2 - view.shiftY, dpp = radPerPx() / DEG;
+    const lat = before.lat + (y - cy) * dpp, lon = before.lon - (x - cx) * dpp / Math.max(0.2, Math.cos(before.lat * DEG));
+    const k = 1 - view.alt / old;
+    view.lat += (lat - view.lat) * k; view.lon += (((lon - view.lon + 540) % 360) - 180) * k;
+  }
+  touch();
+}
+function touch() { view.touched = true; view.fly = null; invalidate(); }
+
+function flyTo(lat, lon, alt) {
+  const target = { lat, lon, alt: clamp(alt ?? view.alt, MIN_ALT, view.fitAlt) };
+  view.touched = true; view.vLat = view.vLon = 0;
+  if (reduceMotion) { Object.assign(view, target); view.fly = null; invalidate(); return; }
+  view.fly = { from: { lat: view.lat, lon: view.lon, alt: view.alt }, to: target, t0: performance.now(), ms: 900 };
+  invalidate();
+}
+
+const pointers = new Map();
+let dragMoved = 0, downAt = 0, pinch = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) { dragMoved = 0; downAt = performance.now(); }
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+  view.vLat = view.vLon = 0; view.fly = null; canvas.classList.add('dragging'); hideTip();
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) { hover(e.clientX, e.clientY); return; }
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size === 1) {
+    dragMoved += Math.abs(dx) + Math.abs(dy);
+    const dpp = radPerPx() / DEG, dLon = -dx * dpp / Math.max(0.2, Math.cos(view.lat * DEG)), dLat = dy * dpp;
+    view.lon += dLon; view.lat += dLat; view.vLon = dLon; view.vLat = dLat; touch();
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch > 0 && d > 0) zoomBy(pinch / d, (a.x + b.x) / 2, (a.y + b.y) / 2);
+    pinch = d; dragMoved += 10;
+  }
+});
+const endPointer = (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = 0;
+  if (pointers.size === 0) {
+    canvas.classList.remove('dragging');
+    if (e.type === 'pointerup' && dragMoved < 6 && performance.now() - downAt < 600) { view.vLat = view.vLon = 0; clickAt(e.clientX, e.clientY, e.pointerType === 'touch' ? 20 : 12); }
+    else if (reduceMotion) view.vLat = view.vLon = 0;
+  }
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', () => { hideTip(); $('#cursorLL').textContent = '\u00a0'; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
+  zoomBy(Math.exp(clamp(e.deltaY * unit, -240, 240) * (e.ctrlKey ? 0.01 : 0.0014)), e.clientX, e.clientY);
+}, { passive: false });
+canvas.addEventListener('dblclick', (e) => { const p = screenToLL(e.clientX, e.clientY); if (p) flyTo(p.lat, p.lon, view.alt * 0.45); });
+canvas.addEventListener('keydown', (e) => {
+  const step = Math.max(0.05, radPerPx() / DEG * 60);
+  if (e.key === 'ArrowLeft') view.lon -= step; else if (e.key === 'ArrowRight') view.lon += step;
+  else if (e.key === 'ArrowUp') view.lat += step; else if (e.key === 'ArrowDown') view.lat -= step;
+  else if (e.key === '+' || e.key === '=') { zoomBy(0.7); return; } else if (e.key === '-' || e.key === '_') { zoomBy(1 / 0.7); return; }
+  else if (e.key === 'Escape') { select(null); return; } else return;
+  e.preventDefault(); touch();
+});
+$('#zoomIn').addEventListener('click', () => zoomBy(0.6));
+$('#zoomOut').addEventListener('click', () => zoomBy(1 / 0.6));
+$('#zoomHome').addEventListener('click', () => flyTo(view.lat, view.lon, view.fitAlt));
+window.addEventListener('resize', layout);
+
+// ---------- filters ----------
+const filters = { sources: new Set(), groups: new Set(), methods: new Set(), window: 0, taxon: null, dataset: null, density: false };
+const stats = { tagged: 0, sightings: 0, live: 0, species: 0 };
+let nowSec = Date.now() / 1000;
+
+function applyFilters() {
+  nowSec = Date.now() / 1000;
+  const groupCount = new Uint32Array(groupKeys.length), methodCount = new Uint32Array(methodKeys.length), taxonCount = new Map();
+  stats.tagged = stats.sightings = stats.live = 0;
+  for (const L of layers) {
+    const c = L.cols, srcOn = filters.sources.has(L.key);
+    let shown = 0;
+    for (let i = 0; i < L.n; i++) {
+      const tx = c.tx[i], g = taxa[tx].g, m = c.m[i], age = nowSec - c.t[i];
+      const okG = filters.groups.has(g), okM = filters.methods.has(m);
+      const okRest = srcOn && (filters.window === 0 || age <= filters.window) && (filters.taxon == null || tx === filters.taxon)
+        && (filters.dataset == null || (filters.dataset.layer === L && c.ds[i] === filters.dataset.ds));
+      if (okRest && okM) groupCount[g]++;       // each facet is counted with every other filter applied
+      if (okRest && okG) methodCount[m]++;
+      const on = okRest && okG && okM;
+      L.state[i] = on ? (age <= LIVE_SECONDS ? 2 : 1) : 0;
+      if (on) {
+        shown++;
+        if (L.kind) stats.sightings++; else { stats.tagged++; if (age <= LIVE_SECONDS) stats.live++; }
+        taxonCount.set(tx, (taxonCount.get(tx) || 0) + 1);
+      }
+    }
+    L.shown = shown;
+    L.points.geometry.attributes.aState.needsUpdate = true;
+    L.points.visible = srcOn;
+  }
+  stats.species = taxonCount.size;
+  globeMat.uniforms.uDensityOn.value = filters.density ? 1 : 0;
+  renderTally(); renderFacetCounts(groupCount, methodCount); renderSpecies(taxonCount); renderActive();
+  if (selected && selected.layer.state[selected.i] === 0) select(null);
+  invalidate();
+}
+
+// ---------- picking ----------
+/** Visible animals within maxPx of a screen position, nearest first. */
+function pick(x, y, maxPx) {
+  const hit = screenToLL(x, y);
+  if (!hit) return [];
+  const cam = camera.position, facing = hit.v.dot(cam) / cam.length();
+  const theta = Math.min(0.6, maxPx * radPerPx() / Math.max(0.15, facing * facing) * 1.5);  // generous: candidates are checked on screen below
+  const thetaDeg = theta / DEG, cosT = Math.cos(theta), out = [];
+  const r0 = clamp(Math.floor((hit.lat - thetaDeg + 90) / GRID), 0, GRID_ROWS - 1), r1 = clamp(Math.floor((hit.lat + thetaDeg + 90) / GRID), 0, GRID_ROWS - 1);
+  for (let r = r0; r <= r1; r++) {
+    const edge = Math.max(Math.abs(r * GRID - 90), Math.abs((r + 1) * GRID - 90)), cosLat = Math.cos(Math.min(89.9, edge) * DEG);
+    const span = cosLat < 0.02 ? 180 : Math.min(180, thetaDeg / cosLat + GRID);
+    const c0 = Math.floor((hit.lon - span + 180) / GRID), c1 = Math.floor((hit.lon + span + 180) / GRID);
+    const cols = Math.min(GRID_COLS, c1 - c0 + 1);
+    for (let k = 0; k < cols; k++) {
+      const cell = r * GRID_COLS + (((c0 + k) % GRID_COLS) + GRID_COLS) % GRID_COLS;
+      for (const L of layers) {
+        for (let j = L.cellStart[cell]; j < L.cellStart[cell + 1]; j++) {
+          const i = L.cellItems[j];
+          if (L.state[i] === 0) continue;
+          const px = L.pos[i * 3], py = L.pos[i * 3 + 1], pz = L.pos[i * 3 + 2];
+          if ((px * hit.v.x + py * hit.v.y + pz * hit.v.z) / POINT_R < cosT) continue;
+          if (px * cam.x + py * cam.y + pz * cam.z < POINT_R * POINT_R) continue;   // on the far side
+          const [sx, sy] = toScreen(px, py, pz), d = Math.hypot(sx - x, sy - y);
+          if (d <= maxPx) out.push({ layer: L, i, d });
+        }
+      }
+    }
+  }
+  // Nearest first; among marks at the same spot, tagged animals before sightings, then the most recent fix.
+  out.sort((a, b) => (Math.abs(a.d - b.d) > 1.5 ? a.d - b.d : (a.layer.kind - b.layer.kind) || (b.layer.cols.t[b.i] - a.layer.cols.t[a.i])));
+  return out;
+}
+
+const tip = $('#tip');
+function hideTip() { tip.hidden = true; canvas.classList.remove('over'); }
+let hoverQueued = null;
+function hover(x, y) {
+  hoverQueued = [x, y];
+  requestAnimationFrame(() => {
+    if (!hoverQueued) return;
+    const [hx, hy] = hoverQueued; hoverQueued = null;
+    const ll = screenToLL(hx, hy);
+    $('#cursorLL').textContent = ll ? fmtLL(ll.lat, ll.lon, view.alt < 0.2 ? 3 : 2) : '\u00a0';
+    const hits = pick(hx, hy, 9);
+    if (!hits.length) { hideTip(); return; }
+    const a = describe(hits[0].layer, hits[0].i);
+    tip.replaceChildren(
+      h('span', null, a.title),
+      a.sci && a.sci !== a.title ? h('span', { class: 't2 sci', text: a.sci }) : null,
+      h('span', { class: 't2', text: `${a.kindLabel} · ${a.name}${hits.length > 1 ? ` · +${hits.length - 1} more here` : ''}` }));
+    tip.hidden = false; canvas.classList.add('over');
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    tip.style.transform = `translate(${Math.round(clamp(hx + 14, 8, view.w - tw - 8))}px, ${Math.round(clamp(hy + 16, 8, view.h - th - 8))}px)`;
+  });
+}
+
+function clickAt(x, y, maxPx) {
+  const hits = pick(x, y, maxPx);
+  if (!hits.length) { select(null); return; }
+  select(hits[0]);
+  renderHere(hits.slice(1, 60), hits.length - 1);
+  if (matchMedia('(max-width: 760px)').matches) { openSheet(true); const c = hits[0].layer.cols; flyTo(c.lat[hits[0].i], c.lon[hits[0].i], view.alt); }
+}
+
+// ---------- describing one animal ----------
+function describe(L, i) {
+  const c = L.cols, t = taxa[c.tx[i]], ds = L.datasets[c.ds[i]];
+  const sci = t.sci || null;
+  return {
+    L, i, t, ds, sci,
+    title: t.common || sci || 'Species not stated',
+    name: c.name[i], lat: c.lat[i], lon: c.lon[i], time: c.t[i], dateOnly: !!(c.tp && c.tp[i]),
+    first: c.t0 ? c.t0[i] : null, fixes: c.n ? c.n[i] : null, acc: c.acc ? c.acc[i] : null,
+    method: methodKeys[c.m[i]], group: groupKeys[t.g], realm: REALMS[L.realm[i]],
+    kindLabel: L.kind ? 'Sighting' : 'Tagged animal',
+    url: safeUrl(L.sparse.url?.[i]) || safeUrl(ds?.url), also: L.sparse.also?.[i] || null, credit: L.sparse.credit?.[i] || null,
+    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null,
+  };
+}
+const trimNum = (v, dp) => { const s = v.toFixed(dp); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s; };
+function fmtLL(lat, lon, dp) {
+  return `${Math.abs(lat).toFixed(dp)}° ${lat >= 0 ? 'N' : 'S'}  ${Math.abs(lon).toFixed(dp)}° ${lon >= 0 ? 'E' : 'W'}`;
+}
+function dms(v, pos, neg) {
+  const tenths = Math.round(Math.abs(v) * 36000);            // whole tenths of an arc-second, so 59.96 seconds carries into the minute
+  const d = Math.floor(tenths / 36000), m = Math.floor((tenths - d * 36000) / 600), s = (tenths - d * 36000 - m * 600) / 10;
+  return `${d}° ${String(m).padStart(2, '0')}′ ${s.toFixed(1).padStart(4, '0')}″ ${v >= 0 ? pos : neg}`;
+}
+function fmtTime(sec, dateOnly) {
+  const iso = new Date(sec * 1000).toISOString();
+  return dateOnly ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+function ago(sec) {
+  const s = Math.max(0, Date.now() / 1000 - sec);
+  const units = [[365.25 * 86400, 'year'], [30.44 * 86400, 'month'], [86400, 'day'], [3600, 'hour'], [60, 'minute']];
+  for (const [len, name] of units) if (s >= len) { const n = Math.floor(s / len); return `${n} ${name}${n === 1 ? '' : 's'} ago`; }
+  return 'just now';
+}
+function fmtMetres(m) { return m >= 1000 ? `${trimNum(m / 1000, 1)} km` : `${trimNum(m, m < 10 ? 1 : 0)} m`; }
+
+// ---------- selection ----------
+let selected = null;
+async function select(hit) {
+  selected = hit ? { layer: hit.layer, i: hit.i } : null;
+  trackLine.visible = trackDots.visible = false;
+  if (!selected) { selPoint.visible = false; $('#card').hidden = true; $('#here').hidden = true; invalidate(); return; }
+  const { layer: L, i } = selected;
+  selGeo.attributes.position.setXYZ(0, L.pos[i * 3], L.pos[i * 3 + 1], L.pos[i * 3 + 2]);
+  selGeo.attributes.position.needsUpdate = true; selPoint.visible = true;
+  renderCard(describe(L, i), null);
+  invalidate();
+  const track = await loadTrack(L, i);
+  if (!selected || selected.layer !== L || selected.i !== i) return;
+  if (track) { drawTrack(track); renderCard(describe(L, i), track); }
+}
+
+async function loadTrack(L, i) {
+  if (!L.src.withTrack) return null;
+  const chunk = Math.floor(i / (L.src.chunk || 1000));
+  if (!L.tracks.has(chunk)) {
+    L.tracks.set(chunk, fetch(`data/tracks/${L.key}.${chunk}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+  }
+  const flat = (await L.tracks.get(chunk))[i];
+  return flat && flat.length >= 6 ? flat : null;
+}
+
+function drawTrack(flat) {
+  const n = flat.length / 3, pos = [], col = [], dots = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), arr = [];
+  for (let k = 0; k < n; k++) {
+    llToArr(flat[k * 3 + 1], flat[k * 3], 1.0012, arr); b.set(arr[0], arr[1], arr[2]);
+    dots.push(b.x, b.y, b.z);
+    if (k > 0) {
+      // Follow the great circle between two fixes so the line hugs the surface. The line only joins fixes; it is not a recorded path.
+      const ang = a.angleTo(b), steps = clamp(Math.ceil(ang / (1.5 * DEG)), 1, 90);
+      for (let s = k === 1 ? 0 : 1; s <= steps; s++) {
+        p.copy(a).lerp(b, s / steps).normalize().multiplyScalar(1.0012);
+        const f = (k - 1 + s / steps) / (n - 1);
+        pos.push(p.x, p.y, p.z); col.push(1, 1, 1, 0.12 + 0.78 * f);
+      }
+    }
+    a.copy(b);
+  }
+  trackLine.geometry.dispose(); trackLine.geometry = new THREE.BufferGeometry();
+  trackLine.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  trackLine.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  trackDots.geometry.dispose(); trackDots.geometry = new THREE.BufferGeometry();
+  trackDots.geometry.setAttribute('position', new THREE.Float32BufferAttribute(dots, 3));
+  trackLine.visible = trackDots.visible = true; invalidate();
+}
+
+// ---------- panel rendering ----------
+function realmDot(realm, ring) { return h('span', { class: 'dot' + (ring ? ' ring' : ''), style: `--c: var(${realm.css})` }); }
+
+function renderCard(a, track) {
+  const card = $('#card');
+  const method = METHOD_INFO[a.method] || METHOD_INFO.unknown;
+  const iucn = a.t.iucn && IUCN[a.t.iucn] ? a.t.iucn : null;
+  const tags = h('div', { class: 'tags' },
+    h('span', { class: 'tag' }, realmDot(a.realm, a.L.kind), GROUP_INFO[a.group]?.[0] || 'Not classified'),
+    h('span', { class: 'tag', text: a.kindLabel }),
+    iucn ? h('span', { class: 'tag', title: 'IUCN Red List category, as GBIF reported it when this snapshot was made' },
+      IUCN_TONE[iucn] ? h('span', { class: 'dot', style: `--c: var(${IUCN_TONE[iucn]})` }) : null, `Red List: ${IUCN[iucn]} (${iucn})`) : null);
+
+  const posText = `${trimNum(a.lat, 7)}, ${trimNum(a.lon, 7)}`;
+  const copyBtn = h('button', { class: 'btn small', type: 'button', id: 'copyPos', text: 'Copy' });
+  copyBtn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(posText); copyBtn.textContent = 'Copied'; }
+    catch { const r = document.createRange(); r.selectNodeContents($('#posText')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); copyBtn.textContent = 'Selected'; }
+    setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1600);
+  });
+  const facts = h('dl', { class: 'facts' });
+  const fact = (label, ...value) => facts.append(h('dt', { text: label }), h('dd', null, ...value));
+
+  fact('Position', h('span', { class: 'coords' }, h('span', { class: 'data', id: 'posText', text: posText }), copyBtn),
+    h('span', { class: 'note data', text: `${dms(a.lat, 'N', 'S')}  ${dms(a.lon, 'E', 'W')}` }),
+    h('span', { class: 'note', text: 'Latitude, longitude in decimal degrees (WGS84), as the platform published them.' }));
+  fact(a.L.kind ? 'Seen' : 'Last fix', h('span', { class: 'data', text: fmtTime(a.time, a.dateOnly) }), h('span', { class: 'note', text: ago(a.time) + (a.dateOnly ? '. The platform gives the day only.' : '') }));
+  fact('Method', method[0], h('span', { class: 'note', text: method[1] }));
+  fact('Accuracy', a.acc != null ? h('span', { class: 'data', text: `± ${fmtMetres(a.acc)}` }) : 'Not reported for this record',
+    a.acc != null ? h('span', { class: 'note', text: 'Uncertainty as reported by the platform.' }) : null);
+  if (!a.L.kind) {
+    const bits = [];
+    if (a.fixes != null) bits.push(`${fmtInt(a.fixes)} fixes held by the platform`);
+    if (a.first != null) bits.push(`first fix ${fmtTime(a.first, true)}`);
+    if (track) {
+      const n = track.length / 3, days = (track[track.length - 1] - track[2]) / 86400;
+      bits.push(`the line joins its ${n} most recent fixes (${days >= 2 ? Math.round(days) + ' days' : trimNum(days * 24, 1) + ' hours'})`);
+    }
+    if (bits.length) { const s = bits.join('; '); fact('Track', s.charAt(0).toUpperCase() + s.slice(1) + '.'); }
+  }
+  fact(a.L.kind ? 'Record' : 'Animal ID', h('span', { class: 'data', text: a.name }),
+    a.sex || a.stage ? h('span', { class: 'note', text: [a.sex, a.stage].filter(Boolean).join(', ') }) : null);
+  if (a.ds) fact(a.L.kind ? 'Collection' : 'Study', a.ds.name,
+    h('span', { class: 'note', text: `${a.L.src.name}${a.also ? ` (also published on ${a.also.map((k) => layers.find((x) => x.key === k)?.src.name || k).join(', ')})` : ''}` }));
+  if (a.ds?.license || a.credit) fact('Licence', a.ds?.license || 'Not stated', a.credit ? h('span', { class: 'note', text: `Observer: ${a.credit}` }) : null);
+  if (a.ds?.citation) fact('Credit', h('span', { class: 'note', style: 'margin-top:0', text: a.ds.citation.length > 420 ? a.ds.citation.slice(0, 420) + '…' : a.ds.citation }));
+  if (a.t.given && a.t.sci && a.t.given !== a.t.sci) fact('Named as', h('span', { class: 'sci', text: a.t.given }), h('span', { class: 'note', text: 'The name the platform uses for this animal.' }));
+
+  card.replaceChildren(
+    h('div', { class: 'card-top' },
+      h('div', null, h('h2', { text: a.title }), a.sci && a.sci !== a.title ? h('div', { class: 'sci-line sci', text: a.sci }) : null),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close this animal', onclick: () => select(null), text: '×' })),
+    tags, facts,
+    h('div', { class: 'card-actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => flyTo(a.lat, a.lon, Math.min(view.alt, 0.35)), text: 'Go to it' }),
+      a.t.sci || a.t.common ? h('button', { class: 'btn', type: 'button', onclick: () => { filters.taxon = a.L.cols.tx[a.i]; applyFilters(); }, text: 'Only this species' }) : null,
+      a.url ? h('a', { class: 'btn', href: a.url, target: '_blank', rel: 'noopener noreferrer' }, `Open on ${a.L.src.name} ↗`) : null));
+  card.hidden = false;
+  $('#consoleBody').scrollTop = 0;
+}
+
+function animalRow(L, i, onclick) {
+  const a = describe(L, i);
+  return h('li', null, h('button', { class: 'row-btn', type: 'button', onclick },
+    realmDot(a.realm, L.kind),
+    h('span', { class: 'names' }, h('span', { class: 'n1', text: a.title }), h('span', { class: 'n2', text: `${a.name} · ${L.src.name}` })),
+    h('span', { class: 'num', text: fmtTime(a.time, true) })));
+}
+
+function renderHere(hits, total) {
+  const box = $('#here');
+  if (!hits.length) { box.hidden = true; return; }
+  box.replaceChildren(
+    h('h2', { class: 'eyebrow', text: `${fmtInt(total)} more at this spot` }),
+    h('ul', { class: 'rows' }, hits.map((x) => animalRow(x.layer, x.i, () => { select(x); }))),
+    total > hits.length ? h('p', { class: 'legend-note', text: `Showing the nearest ${hits.length}. Zoom in to separate the rest.` }) : null);
+  box.hidden = false;
+}
+
+function renderTally() {
+  const loading = layers.length < expectedLayers;
+  $('#tally').replaceChildren(
+    h('span', null, h('span', { class: 'big', text: fmtInt(stats.tagged) }), h('span', { class: 'unit', text: 'tagged animals' })),
+    h('span', null, h('span', { class: 'big', text: fmtInt(stats.species) }), h('span', { class: 'unit', text: 'species and other taxa' })),
+    h('span', { class: 'sub', text: `${fmtInt(stats.live)} with a fix in the last 30 days · ${fmtInt(stats.sightings)} sightings by people${loading ? ' · still loading…' : ''}` }),
+    snapshotLabel ? h('span', { class: 'sub', text: snapshotLabel }) : null);
+}
+
+let expectedLayers = 0, snapshotLabel = '';
+const facetEls = { groups: new Map(), methods: new Map(), layers: new Map(), realms: new Map() };
+
+function buildFilterUI(index) {
+  // Kind of animal: three colour-coded realms, each with finer groups as plain chips.
+  const realmBox = $('#realms');
+  REALMS.forEach((realm, r) => {
+    const members = groupKeys.map((k, gi) => [k, gi]).filter(([k]) => (GROUP_INFO[k]?.[1] ?? 3) === r);
+    if (!members.length) return;
+    const chips = h('div', { class: 'chips' });
+    for (const [k, gi] of members) {
+      const num = h('span', { class: 'num' });
+      const b = h('button', { class: 'chip', type: 'button', 'aria-pressed': 'true', onclick: () => { filters.groups.has(gi) ? filters.groups.delete(gi) : filters.groups.add(gi); applyFilters(); } }, GROUP_INFO[k]?.[0] || k, num);
+      facetEls.groups.set(gi, { b, num }); chips.append(b);
+    }
+    const num = h('span', { class: 'num', style: 'color:var(--muted);font:400 0.78rem var(--font-data)' });
+    facetEls.realms.set(r, { num, members: members.map((m) => m[1]) });
+    realmBox.append(h('div', { class: 'realm' }, h('div', { class: 'realm-head' }, realmDot(realm), h('span', { text: realm.label }), num), members.length > 1 ? chips : null));
+    if (members.length === 1) { // a realm with one group needs no chip row; the header toggles it
+      const head = realmBox.lastChild.firstChild, gi = members[0][1];
+      head.style.cursor = 'pointer'; head.setAttribute('role', 'button'); head.setAttribute('tabindex', '0'); head.setAttribute('aria-pressed', 'true');
+      const flip = () => { filters.groups.has(gi) ? filters.groups.delete(gi) : filters.groups.add(gi); applyFilters(); };
+      head.addEventListener('click', flip); head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
+      facetEls.groups.set(gi, { b: head, num: h('span') });
+    }
+  });
+  // When
+  const when = $('#when');
+  WINDOWS.forEach(([label, sec]) => when.append(h('button', { type: 'button', 'aria-pressed': String(filters.window === sec), text: label,
+    onclick: (e) => { filters.window = sec; for (const b of when.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); applyFilters(); } })));
+  // Sources
+  const box = $('#layers');
+  for (const s of index.sources) {
+    const num = h('span', { class: 'num', text: 'loading' });
+    const input = h('input', { type: 'checkbox', id: `src-${s.key}`, checked: true });
+    input.addEventListener('change', () => { input.checked ? filters.sources.add(s.key) : filters.sources.delete(s.key); applyFilters(); });
+    box.append(h('label', { class: 'layer', for: `src-${s.key}` }, input, h('span', { class: 'dot' + (s.kind === 'sighting' ? ' ring' : ''), style: '--c: var(--ink)' }),
+      h('span', { class: 'lname' }, s.name, h('span', { class: 'lsub', text: s.kind === 'sighting' ? 'Sightings by people, not tagged animals' : 'Tagged animals' })), num));
+    facetEls.layers.set(s.key, num);
+  }
+  if (index.density) {
+    const input = h('input', { type: 'checkbox', id: 'src-density' });
+    input.addEventListener('change', () => { filters.density = input.checked; if (input.checked) loadDensity(index.density); applyFilters(); });
+    const total = index.density.totalRecords;
+    box.append(h('label', { class: 'layer', for: 'src-density' }, input, h('span', { class: 'dot', style: '--c: transparent; box-shadow: inset 0 0 0 5px rgba(237,241,247,0.5)' }),
+      h('span', { class: 'lname' }, 'Everywhere animals are on record', h('span', { class: 'lsub', text: `Density of ${total ? fmtInt(total) + ' ' : ''}GBIF animal records. A glow, not individual animals.` })), h('span', { class: 'num' })));
+  }
+  // Methods
+  const mbox = $('#methods');
+  methodKeys.forEach((k, mi) => {
+    const num = h('span', { class: 'num' });
+    const b = h('button', { class: 'chip', type: 'button', 'aria-pressed': 'true', title: METHOD_INFO[k]?.[1] || '', onclick: () => { filters.methods.has(mi) ? filters.methods.delete(mi) : filters.methods.add(mi); applyFilters(); } }, METHOD_INFO[k]?.[0] || k, num);
+    facetEls.methods.set(mi, { b, num }); mbox.append(b);
+  });
+}
+
+function renderFacetCounts(groupCount, methodCount) {
+  for (const [gi, el] of facetEls.groups) {
+    el.b.setAttribute('aria-pressed', String(filters.groups.has(gi)));
+    el.num.textContent = fmtInt(groupCount[gi]);
+    if (el.b.tagName === 'BUTTON') el.b.hidden = groupCount[gi] === 0 && filters.groups.has(gi) && !anyFilterNarrowing();
+    else el.b.style.opacity = filters.groups.has(gi) ? '1' : '0.45';
+  }
+  for (const [, el] of facetEls.realms) el.num.textContent = fmtInt(el.members.reduce((s, gi) => s + (filters.groups.has(gi) ? groupCount[gi] : 0), 0));
+  for (const [mi, el] of facetEls.methods) {
+    el.b.setAttribute('aria-pressed', String(filters.methods.has(mi)));
+    el.num.textContent = fmtInt(methodCount[mi]);
+    el.b.hidden = methodCount[mi] === 0 && filters.methods.has(mi) && !anyFilterNarrowing();
+  }
+  for (const L of layers) facetEls.layers.get(L.key).textContent = fmtInt(L.shown);
+}
+const anyFilterNarrowing = () => filters.window !== 0 || filters.taxon != null || filters.dataset != null || filters.sources.size < expectedLayers
+  || filters.groups.size < groupKeys.length || filters.methods.size < methodKeys.length;
+
+function taxonRow(tx, count, onclick) {
+  const t = taxa[tx], realm = REALMS[GROUP_INFO[groupKeys[t.g]]?.[1] ?? 3];
+  return h('li', null, h('button', { class: 'row-btn', type: 'button', onclick, 'aria-current': String(filters.taxon === tx) },
+    realmDot(realm),
+    h('span', { class: 'names' }, h('span', { class: 'n1', text: t.common || t.sci || 'Species not stated' }), t.common && t.sci ? h('span', { class: 'n2 sci', text: t.sci }) : null),
+    h('span', { class: 'num', text: fmtInt(count) })));
+}
+function renderSpecies(taxonCount) {
+  const top = [...taxonCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14);
+  $('#species').replaceChildren(...(top.length ? top.map(([tx, n]) => taxonRow(tx, n, () => chooseTaxon(filters.taxon === tx ? null : tx)))
+    : [h('li', { class: 'legend-note', text: 'No animals match these filters.' })]));
+}
+
+function renderActive() {
+  const chips = [];
+  if (filters.taxon != null) { const t = taxa[filters.taxon]; chips.push(['Species', t.common || t.sci || 'Species not stated', () => { filters.taxon = null; applyFilters(); }]); }
+  if (filters.dataset) chips.push(['Study', filters.dataset.layer.datasets[filters.dataset.ds].name, () => { filters.dataset = null; applyFilters(); }]);
+  $('#active').replaceChildren(...chips.map(([k, label, off]) => h('span', { class: 'chip-x' }, h('span', { text: `${k}: ${label}` }),
+    h('button', { type: 'button', 'aria-label': `Remove the ${k.toLowerCase()} filter`, onclick: off, text: '×' }))));
+  $('#activeBlock').hidden = chips.length === 0;
+}
+
+/** Filter to one species and turn the globe to its most recently recorded animal. */
+function chooseTaxon(tx) {
+  filters.taxon = tx; applyFilters();
+  if (tx == null) return;
+  let best = null;
+  for (const L of layers) for (let i = 0; i < L.n; i++) if (L.state[i] && (!best || L.cols.t[i] > best.layer.cols.t[best.i])) best = { layer: L, i };
+  if (best) flyTo(best.layer.cols.lat[best.i], best.layer.cols.lon[best.i], Math.max(view.alt, Math.min(view.fitAlt, 1.1)));
+}
+
+// ---------- search ----------
+const qInput = $('#q');
+let searchTimer = 0;
+qInput.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 120); });
+qInput.addEventListener('focus', () => openSheet(true));
+function runSearch() {
+  const q = qInput.value.trim().toLowerCase(), box = $('#results');
+  if (q.length < 2) { box.hidden = true; box.replaceChildren(); return; }
+  // Species: match on the common name, the accepted name and the name as the platform wrote it.
+  const perTaxon = new Map();
+  for (const L of layers) for (let i = 0; i < L.n; i++) perTaxon.set(L.cols.tx[i], (perTaxon.get(L.cols.tx[i]) || 0) + 1);
+  const sp = [];
+  taxa.forEach((t, tx) => {
+    if (!perTaxon.has(tx)) return;
+    const hay = `${t.common || ''}\n${t.sci || ''}\n${t.given || ''}`.toLowerCase();
+    if (hay.includes(q)) sp.push([tx, perTaxon.get(tx)]);
+  });
+  sp.sort((a, b) => b[1] - a[1]);
+  const animals = [], studies = [];
+  for (const L of layers) {
+    L.names ||= L.cols.name.map((s) => String(s).toLowerCase());
+    for (let i = 0; i < L.n && animals.length < 400; i++) if (L.names[i].includes(q)) animals.push({ layer: L, i, exact: L.names[i] === q });
+    L.datasets.forEach((d, ds) => { if (d.name.toLowerCase().includes(q)) studies.push({ layer: L, ds }); });
+  }
+  animals.sort((a, b) => (b.exact - a.exact) || (b.layer.cols.t[b.i] - a.layer.cols.t[a.i]));
+  const kids = [];
+  if (sp.length) kids.push(h('h2', { class: 'eyebrow', text: `Species (${fmtInt(sp.length)})` }), h('ul', { class: 'rows' }, sp.slice(0, 8).map(([tx, n]) => taxonRow(tx, n, () => chooseTaxon(tx)))));
+  if (animals.length) kids.push(h('h2', { class: 'eyebrow', text: `Animal IDs (${animals.length >= 400 ? '400+' : animals.length})` }),
+    h('ul', { class: 'rows' }, animals.slice(0, 8).map((x) => animalRow(x.layer, x.i, () => { reveal(x); }))));
+  if (studies.length) kids.push(h('h2', { class: 'eyebrow', text: `Studies (${fmtInt(studies.length)})` }),
+    h('ul', { class: 'rows' }, studies.slice(0, 6).map((s) => h('li', null, h('button', { class: 'row-btn', type: 'button', onclick: () => { filters.dataset = s; applyFilters(); } },
+      h('span'), h('span', { class: 'names' }, h('span', { class: 'n1', text: s.layer.datasets[s.ds].name }), h('span', { class: 'n2', text: s.layer.src.name })), h('span'))))));
+  if (!kids.length) kids.push(h('p', { class: 'legend-note', text: `Nothing matches “${qInput.value.trim()}”. Try a scientific name, a common name in English, or an animal ID.` }));
+  box.replaceChildren(...kids); box.hidden = false;
+}
+/** Select an animal from a list even if the current filters hide it, by relaxing the filters that exclude it. */
+function reveal(x) {
+  const c = x.layer.cols;
+  if (x.layer.state[x.i] === 0) {
+    filters.sources.add(x.layer.key); const cb = $(`#src-${x.layer.key}`); if (cb) cb.checked = true;
+    filters.groups.add(taxa[c.tx[x.i]].g); filters.methods.add(c.m[x.i]);
+    if (filters.window && nowSec - c.t[x.i] > filters.window) { filters.window = 0; [...$('#when').children].forEach((b, k) => b.setAttribute('aria-pressed', String(k === 0))); }
+    if (filters.taxon != null && filters.taxon !== c.tx[x.i]) filters.taxon = null;
+    if (filters.dataset && (filters.dataset.layer !== x.layer || filters.dataset.ds !== c.ds[x.i])) filters.dataset = null;
+    applyFilters();
+  }
+  select(x); renderHere([], 0);
+  flyTo(c.lat[x.i], c.lon[x.i], Math.min(view.alt, 0.5));
+}
+
+// ---------- bottom sheet (phones) ----------
+function openSheet(open) {
+  if (sheet.classList.contains('open') === open) return;
+  sheet.classList.toggle('open', open); sheetToggle.setAttribute('aria-expanded', String(open)); layout();
+}
+sheetToggle.addEventListener('click', () => openSheet(!sheet.classList.contains('open')));
+
+// ---------- about ----------
+function renderAbout(index) {
+  const body = $('#aboutBody');
+  const merged = Object.entries(index.copiesMerged || {});
+  body.replaceChildren(
+    h('div', null, h('h3', { text: 'What you are looking at' }),
+      h('p', { text: 'Each filled dot is one animal carrying an electronic tag, drawn at the most recent position its platform publishes openly. Many tags stopped reporting years ago, so a dot shows where that animal was last recorded, not where it is now. Open rings are sightings reported by people.' }),
+      h('p', { text: 'This is a snapshot. It holds what each platform would hand over without a login when the snapshot was made, which is far from every tagged animal on Earth. Most tracking data is not public.' })),
+    h('div', null, h('h3', { text: 'Sources' }),
+      ...index.sources.map((s) => h('div', { style: 'margin-bottom:10px' },
+        h('p', null, h('a', { href: safeUrl(s.homepage) || '#', target: '_blank', rel: 'noopener noreferrer', text: s.name }), `: ${fmtInt(s.count)} ${s.kind === 'sighting' ? 'sightings' : 'animals'} in ${fmtInt(s.datasets)} ${s.datasets === 1 ? 'dataset' : 'datasets'}.`),
+        h('p', { text: s.notes }),
+        h('p', { class: 'src-meta', text: `Fetched ${s.fetchedAt.replace('T', ' ').replace('Z', ' UTC')} · Licence: ${s.license}${s.droppedAsCopies ? ` · ${fmtInt(s.droppedAsCopies)} copies of animals shown under another platform were left out` : ''}` })))),
+    merged.length ? h('div', null, h('h3', { text: 'The same animal on two platforms' }),
+      h('p', { text: 'When two platforms publish the same study and the same animal ID, the animal is drawn once, using the copy with the newest fix.' }),
+      h('ul', null, merged.map(([k, n]) => h('li', { text: `${fmtInt(n)} × ${k}` })))) : null,
+    h('div', null, h('h3', { text: 'How precise is a position?' }),
+      h('p', { text: 'The coordinates are shown exactly as published. How close they are to the animal depends on the method. The figures below are typical values from the tracking literature, given as rough guidance; they are not reported by the platforms. Where a platform reports an uncertainty for a record, the animal’s card shows it.' }),
+      h('ul', null,
+        h('li', { text: 'GPS tag: usually within tens of metres.' }),
+        h('li', { text: 'Argos: from about 250 m to several kilometres, depending on the quality class of the fix.' }),
+        h('li', { text: 'Light-level geolocator: often 100 to 200 km off, and worse near the equinoxes.' }),
+        h('li', { text: 'Acoustic tag: the position is the receiver’s. The animal was within its listening range, typically a few hundred metres.' }),
+        h('li', { text: 'Sighting: wherever the observer placed it, with the accuracy they stated.' }))),
+    h('div', null, h('h3', { text: 'Names and status' }),
+      h('p', { text: 'Scientific names are shown as matched to the GBIF backbone taxonomy, with the platform’s own spelling kept on the card when it differs. Common names and Red List categories come from GBIF’s species service at snapshot time and can be out of date.' })),
+    h('div', null, h('h3', { text: 'Base map' }),
+      h('p', { text: 'Earth image: NASA Blue Marble, as distributed with the three-globe package. Coastlines and borders: Natural Earth 1:50m via world-atlas. Borders are for orientation only.' })));
+}
+
+function loadDensity(d) {
+  if (loadDensity.done) return; loadDensity.done = true;
+  texLoader.load(`data/${d.file || 'gbif-density.png'}`, (t) => { t.colorSpace = THREE.NoColorSpace; t.premultiplyAlpha = false; globeMat.uniforms.uDensity.value = t; invalidate(); });
+}
+
+// ---------- scale bar ----------
+function updateScale() {
+  const el = $('#scale'), kmPerPx = radPerPx() * EARTH_KM;
+  if (view.alt > 0.9) { el.hidden = true; return; }   // far out, one bar cannot describe a curved view
+  const target = kmPerPx * 110, pow = 10 ** Math.floor(Math.log10(target)), nice = [1, 2, 5, 10].map((m) => m * pow).filter((v) => v <= target).pop();
+  $('#scaleBar').style.width = `${Math.round(nice / kmPerPx)}px`;
+  $('#scaleLabel').textContent = `${fmtInt(nice)} km at the centre of the view`;
+  el.hidden = false;
+}
+
+// ---------- frame loop ----------
+let lastT = performance.now();
+function frame(now) {
+  const dt = Math.min(64, now - lastT); lastT = now;
+  if (view.fly) {
+    const f = view.fly, k = clamp((now - f.t0) / f.ms, 0, 1), e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+    view.lat = f.from.lat + (f.to.lat - f.from.lat) * e;
+    view.lon = f.from.lon + (((f.to.lon - f.from.lon + 540) % 360) - 180) * e;
+    view.alt = Math.exp(Math.log(f.from.alt) + (Math.log(f.to.alt) - Math.log(f.from.alt)) * e);
+    if (k >= 1) view.fly = null;
+    needsRender = true;
+  } else if (!pointers.size && (Math.abs(view.vLat) > 1e-4 || Math.abs(view.vLon) > 1e-4)) {
+    view.lat += view.vLat; view.lon += view.vLon;                 // glide after a drag
+    const decay = Math.exp(-dt / 280); view.vLat *= decay; view.vLon *= decay; needsRender = true;
+  } else if (!view.touched && !reduceMotion && layers.length) {
+    view.lon += dt * 0.0022; needsRender = true;                  // a slow turn until someone takes hold
+  }
+  if (selected && !reduceMotion) { selMat.uniforms.uT.value = (now % 2200) / 2200; needsRender = true; }
+  if (needsRender) { needsRender = false; updateCamera(); updateScale(); renderer.render(scene, camera); }
+  requestAnimationFrame(frame);
+}
+
+// ---------- start ----------
+async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url} answered ${r.status}`); return r.json(); }
+async function start() {
+  layout(); updateCamera(); requestAnimationFrame(frame);
+  let index;
+  try { index = await getJSON('data/index.json'); }
+  catch (err) {
+    const s = $('#status'); s.classList.add('error');
+    s.textContent = 'The animal data could not be loaded. If you opened this page as a file, serve the folder with a web server instead (for example: python3 -m http.server).';
+    console.error(err); return;
+  }
+  taxa.push(...index.taxa); groupKeys = index.groups; methodKeys = index.methods;
+  expectedLayers = index.sources.length;
+  snapshotLabel = `Snapshot of ${index.generatedAt.slice(0, 10)}`;
+  for (const s of index.sources) filters.sources.add(s.key);
+  groupKeys.forEach((_, i) => filters.groups.add(i)); methodKeys.forEach((_, i) => filters.methods.add(i));
+  buildFilterUI(index); renderAbout(index); renderTally();
+  await Promise.all(index.sources.map(async (s) => {
+    try { layers.push(buildLayer(s, await getJSON(`data/${s.file}`))); }
+    catch (err) { console.error(err); expectedLayers--; facetEls.layers.get(s.key).textContent = 'failed to load'; }
+    applyFilters();
+  }));
+  applyFilters();
+}
+// A read-only handle for the browser console and for tests.
+window.taggedEarth = { layers, taxa, view, filters, pick, toScreen, describe, select, flyTo };
+start();
+</script>
+</body>
+</html>

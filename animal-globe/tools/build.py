@@ -1,0 +1,280 @@
+"""Merge the per-source files in data/src/ into the compact files the page loads.
+
+    python3 tools/build.py
+
+Reads   data/src/<key>.json      one per platform (see SOURCE_SCHEMA.md)
+        data/src/_taxa.json      optional: names resolved by tools/enrich_taxa.py
+        data/gbif-density.json   optional: the density overlay's description
+Writes  data/index.json          sources, taxa, totals
+        data/animals.<key>.json  one columnar file per platform
+        data/tracks/<key>.<n>.json  recent tracks, 1000 animals per file, loaded on demand
+
+Nothing is fetched here and nothing is invented: this only reshapes, de-duplicates and joins.
+"""
+import json
+import pathlib
+import shutil
+import sys
+from collections import Counter, defaultdict
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from common import ROOT, SRC_DIR, now_iso  # noqa: E402
+from validate_source import METHODS, validate  # noqa: E402
+
+DATA = ROOT / "data"
+CHUNK = 1000
+# When the same individual is published on two platforms, the copy with the newest fix wins;
+# on a tie the platform that is closer to the data owner wins (earlier in this list).
+PRIORITY = ["movebank", "imos", "otn", "obis", "gbif", "inat"]
+METHOD_LIST = ["gps", "argos", "geolocator", "acoustic", "radio", "satellite", "sighting", "other", "unknown"]
+GROUPS = ["bird", "land-mammal", "bat", "marine-mammal", "sea-turtle", "reptile", "amphibian", "shark-ray", "fish",
+          "land-invertebrate", "aquatic-invertebrate", "other"]
+assert set(METHOD_LIST) == METHODS
+
+
+def taxon_key(a):
+    """The key used in _taxa.json: the scientific name as given, else 'common:<name>', else None."""
+    if a.get("sci"):
+        return a["sci"]
+    if a.get("common"):
+        return "common:" + a["common"]
+    return None
+
+
+def norm_alias(s):
+    return " ".join(s.strip().lower().split())
+
+
+class UnionFind:
+    def __init__(self):
+        self.p = {}
+
+    def find(self, x):
+        self.p.setdefault(x, x)
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.p[ra] = rb
+
+
+def load_sources():
+    out = []
+    for path in sorted(SRC_DIR.glob("*.json")):
+        if path.name.startswith("_"):
+            continue
+        p = json.loads(path.read_text(encoding="utf-8"))
+        errors, _, stats = validate(p)
+        if errors:
+            raise SystemExit(f"{path.name}: {len(errors)} contract errors, e.g. {errors[:3]}. Fix the fetcher first.")
+        print(f"loaded {path.name}: {stats['animals']} animals, {stats['datasets']} datasets")
+        out.append(p)
+    order = {k: i for i, k in enumerate(PRIORITY)}
+    out.sort(key=lambda p: order.get(p["source"], 99))
+    return out
+
+
+def dedupe(sources):
+    """Drop copies of the same tagged individual published on more than one platform.
+
+    Two datasets are the same dataset when they share an alias (a DOI, a Movebank study id ...).
+    Inside one such dataset, two telemetry records are the same animal when their owner-given
+    identifiers are equal, ignoring case and surrounding spaces. Sightings are never merged.
+    Returns (set of (source, index) to drop, {(source, index): [other platforms]}, pair counts).
+    """
+    uf = UnionFind()
+    for p in sources:
+        if p["kind"] != "telemetry":
+            continue
+        for did, d in p["datasets"].items():
+            node = ("ds", p["source"], did)
+            uf.find(node)
+            for al in d.get("aliases", []):
+                uf.union(node, ("alias", norm_alias(al)))
+    groups = defaultdict(list)  # (dataset cluster, individual) -> [(source, index, t)]
+    for p in sources:
+        if p["kind"] != "telemetry":
+            continue
+        for i, a in enumerate(p["animals"]):
+            root = uf.find(("ds", p["source"], a["dataset"]))
+            groups[(root, a["individual"].strip().casefold())].append((p["source"], i, a["t"]))
+    order = {k: i for i, k in enumerate(PRIORITY)}
+    drop, also, pairs = set(), defaultdict(list), Counter()
+    for members in groups.values():
+        if len({m[0] for m in members}) < 2:
+            continue  # repeats inside one platform are that fetcher's business, not a cross-platform copy
+        keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+        for m in members:
+            if m is keep or m[0] == keep[0]:
+                continue
+            drop.add((m[0], m[1]))
+            also[(keep[0], keep[1])].append(m[0])
+            pairs[f"{m[0]} copy of {keep[0]}"] += 1
+    return drop, also, pairs
+
+
+def main():
+    sources = load_sources()
+    if not sources:
+        raise SystemExit("no source files in data/src/")
+    taxa_path = SRC_DIR / "_taxa.json"
+    resolved = json.loads(taxa_path.read_text(encoding="utf-8")).get("taxa", {}) if taxa_path.exists() else {}
+    if not resolved:
+        print("note: data/src/_taxa.json is missing, so common names, groups and Red List status will be blank")
+
+    drop, also, pairs = dedupe(sources)
+
+    # Common names the platforms themselves supplied, used only when the resolver has none.
+    source_common = defaultdict(Counter)
+    for p in sources:
+        for a in p["animals"]:
+            k = taxon_key(a)
+            if k and a.get("common"):
+                source_common[k][a["common"]] += 1
+
+    taxa, taxon_index = [], {}
+
+    def taxon_id(a):
+        """Index of this animal's taxon. Names that resolve to the same GBIF taxon share one entry,
+        so "Larus fuscus" from one platform and "Larus fuscus Linnaeus, 1758" from another count as one species."""
+        k = taxon_key(a)
+        if k is None:
+            k = "\u0000unknown"
+        r = resolved.get(k, {})
+        ident = ("gbif", r["gbifKey"]) if r.get("gbifKey") and r.get("sci") else ("name", k)
+        given = None if k.startswith("common:") or k == "\u0000unknown" else k
+        if ident in taxon_index:
+            t = taxa[taxon_index[ident]]
+            if given and given != t["sci"] and given not in t["aka"] and len(t["aka"]) < 8:
+                t["aka"].append(given)       # other spellings the platforms use, so search can find them
+            if not t["common"] and source_common.get(k):
+                t["common"] = source_common[k].most_common(1)[0][0]
+            return taxon_index[ident]
+        common = r.get("common") or (source_common[k].most_common(1)[0][0] if source_common.get(k) else None)
+        group = r.get("group") if r.get("group") in GROUPS else "other"
+        sci = r.get("sci") or given              # accepted name when resolved, else the name as given
+        taxa.append({
+            "sci": sci,
+            "aka": [given] if given and given != sci else [],
+            "common": common,
+            "g": GROUPS.index(group),
+            "cls": r.get("class"), "ord": r.get("order"), "fam": r.get("family"),
+            "rank": r.get("rank"), "iucn": r.get("iucn"), "key": r.get("gbifKey"),
+            "match": r.get("match"),
+        })
+        taxon_index[ident] = len(taxa) - 1
+        return taxon_index[ident]
+
+    def named_differently(a, t):
+        """The platform's own name for this animal, when it is more than the shown name plus an author citation."""
+        given, sci = a.get("sci"), t["sci"]
+        if not given or not sci or given == sci:
+            return None
+        if given.lower().startswith(sci.lower() + " "):   # "Larus fuscus Linnaeus, 1758": same name with its author
+            return None
+        return given
+
+    tracks_dir = DATA / "tracks"
+    if tracks_dir.exists():
+        shutil.rmtree(tracks_dir)
+    tracks_dir.mkdir(parents=True)
+    for old in DATA.glob("animals.*.json"):
+        old.unlink()
+
+    index_sources, totals = [], Counter()
+    for p in sources:
+        key = p["source"]
+        ds_ids, ds_index = [], {}
+        cols = {c: [] for c in ("ds", "tx", "name", "lat", "lon", "t", "t0", "n", "m", "acc", "tp")}
+        sparse = {c: {} for c in ("url", "also", "credit", "sex", "stage", "as")}
+        tracks, dropped_dupe, dropped_kingdom = {}, 0, 0
+        for i, a in enumerate(p["animals"]):
+            if (key, i) in drop:
+                dropped_dupe += 1
+                continue
+            r = resolved.get(taxon_key(a) or "", {})
+            if r.get("kingdom") and r["kingdom"] != "Animalia":
+                dropped_kingdom += 1  # the resolver says this name is not an animal
+                continue
+            if a["dataset"] not in ds_index:
+                ds_index[a["dataset"]] = len(ds_ids)
+                ds_ids.append(a["dataset"])
+            j = len(cols["name"])
+            cols["ds"].append(ds_index[a["dataset"]])
+            tx = taxon_id(a)
+            cols["tx"].append(tx)
+            if named_differently(a, taxa[tx]):
+                sparse["as"][j] = a["sci"]
+            cols["name"].append(a["individual"])
+            cols["lat"].append(a["lat"])
+            cols["lon"].append(a["lon"])
+            cols["t"].append(a["t"] // 1000)
+            cols["t0"].append(a["tFirst"] // 1000 if a.get("tFirst") is not None else None)
+            cols["n"].append(a.get("n"))
+            cols["m"].append(METHOD_LIST.index(a["method"]))
+            cols["acc"].append(a.get("accM"))
+            cols["tp"].append(1 if a.get("tPrecision") == "date" else 0)
+            ds_url = p["datasets"][a["dataset"]].get("url")
+            if a.get("url") and a["url"] != ds_url:
+                sparse["url"][j] = a["url"]
+            if (key, i) in also:
+                sparse["also"][j] = sorted(set(also[(key, i)]))
+            if a.get("observer"):
+                sparse["credit"][j] = a["observer"]
+            if a.get("sex"):
+                sparse["sex"][j] = a["sex"]
+            if a.get("lifeStage"):
+                sparse["stage"][j] = a["lifeStage"]
+            tr = a.get("track")
+            if tr and len(tr) > 1:
+                flat = []
+                for lon, lat, t in tr:
+                    flat += [round(lon, 5), round(lat, 5), t // 1000]
+                tracks.setdefault(j // CHUNK, {})[j] = flat
+        # Drop columns that carry nothing, so the page can tell "not reported" from "zero".
+        for c in ("t0", "n", "acc"):
+            if all(v is None for v in cols[c]):
+                del cols[c]
+        if not any(cols["tp"]):
+            del cols["tp"]
+        out = {
+            "source": key,
+            "datasets": [{"id": d, **{f: p["datasets"][d].get(f) for f in ("name", "url", "license", "citation")}} for d in ds_ids],
+            "cols": cols,
+            "sparse": {c: v for c, v in sparse.items() if v},
+        }
+        fname = f"animals.{key}.json"
+        (DATA / fname).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        for chunk, obj in tracks.items():
+            (tracks_dir / f"{key}.{chunk}.json").write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+        count = len(cols["name"])
+        totals["animals"] += count
+        totals[p["kind"]] += count
+        totals["datasets"] += len(ds_ids)
+        index_sources.append({
+            "key": key, "name": p["sourceName"], "kind": p["kind"], "homepage": p["homepage"],
+            "fetchedAt": p["fetchedAt"], "license": p["license"], "notes": p["notes"],
+            "file": fname, "count": count, "datasets": len(ds_ids),
+            "withTrack": sum(len(o) for o in tracks.values()), "chunk": CHUNK,
+            "droppedAsCopies": dropped_dupe, "droppedNotAnimal": dropped_kingdom,
+        })
+        size = (DATA / fname).stat().st_size / 1e6
+        print(f"{key}: {count} animals in {len(ds_ids)} datasets ({size:.2f} MB), {dropped_dupe} cross-platform copies dropped, {dropped_kingdom} non-animals dropped")
+
+    density_path = DATA / "gbif-density.json"
+    density = json.loads(density_path.read_text(encoding="utf-8")) if density_path.exists() and (DATA / "gbif-density.png").exists() else None
+    index = {
+        "version": 1, "generatedAt": now_iso(), "groups": GROUPS, "methods": METHOD_LIST,
+        "totals": {**totals, "taxa": len(taxa)}, "copiesMerged": dict(pairs),
+        "sources": index_sources, "taxa": taxa, "density": density,
+    }
+    (DATA / "index.json").write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"index.json: {totals['animals']} animals, {len(taxa)} taxa, copies merged: {dict(pairs) or 'none'}")
+
+
+if __name__ == "__main__":
+    main()
