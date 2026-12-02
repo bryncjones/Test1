@@ -203,11 +203,11 @@ def record_method(rec, ds_method, ds_flags):
         if sp in TAG_EVENT_PROTOCOLS or et in TAG_EVENT_PROTOCOLS or TAG_EVENT_REMARK_RX.search(rem) or ds_is_otn:
             # tagging / release event: position noted by the tagging team. The Ocean Tracking Network publishes
             # its tag releases as HumanObservation records (several of its datasets are "Tag Release Metadata").
-            return "other", True
+            return "release", True
         if ds_has_machine:
             return None, False     # mixed dataset: only its machine records and tag events are fixes
     if sp in TAG_EVENT_PROTOCOLS or et in TAG_EVENT_PROTOCOLS:
-        return "other", True
+        return "release", True
     for src in (sp, et):
         if not src:
             continue
@@ -703,6 +703,15 @@ def main():
         datasets[did] = {"name": clean(d.get("title")) or did, "url": f"https://obis.org/dataset/{did}",
                          "license": lic, "citation": clean(d.get("citation")) or None, "aliases": aliases}
 
+    # OBIS-SEAMAP datasets titled "aggregated per 1-degree cell" are summaries of restricted telemetry, not fixes: one record
+    # is a 1-degree cell and a time interval, and its organismID often lists every animal seen in that cell. Neither an
+    # individual's position nor the time of its last fix can be read from them, so they are left out and counted.
+    cell_ids = {d for d, v in datasets.items() if "aggregated per 1-degree cell" in v["name"]}
+    cell_animals = sum(1 for a in animals if a["dataset"] in cell_ids)
+    animals = [a for a in animals if a["dataset"] not in cell_ids]
+    for d in cell_ids:
+        del datasets[d]
+
     animals.sort(key=lambda a: (-a["t"], a["id"]))
     size = len(json.dumps(animals, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     tracks_dropped = 0
@@ -719,11 +728,11 @@ def main():
     rules = Counter(included[d] for d in datasets)
     methods = Counter(a["method"] for a in animals)
     date_only = sum(1 for a in animals if a.get("tPrecision") == "date")
-    no_fix = sum(t["norgs"] for t in done) - len(animals)
-    release_only = sum(1 for a in animals if a["method"] == "other")
+    no_fix = sum(t["norgs"] for t in done) - len(animals) - cell_animals
+    release_only = sum(1 for a in animals if a["method"] == "release")
     hourly = sum(1 for d in datasets if any("subsampled by hour" in str(i["key"]) or "for this hour" in str(i["key"])
                                               for i in surveys[d].get("dataGeneralizations", [])))
-    cell = sum(1 for d in datasets.values() if "aggregated per 1-degree cell" in d["name"])
+    cell = len(cell_ids)
     flags_seen = sorted({str(i["key"]) for d in datasets for i in surveys[d].get("flags", [])})
 
     notes = (
@@ -746,13 +755,15 @@ def main():
            "(c) every planned read task completed. ")
         + f"{no_fix} organisms in the tasks that ran had no usable fix (no coordinates, a future date, or only records that are neither machine "
         f"observations nor tagging events) and {undated_only} had only undated records. "
+        f"(e) {cell} OBIS-SEAMAP datasets titled 'aggregated per 1-degree cell' ({cell_animals} organismID values) are left out: they are summaries "
+        f"of restricted telemetry in which one record is the centre of a 1-degree cell over a time interval and the organismID often lists several "
+        f"animals, so neither an individual's position nor the time of its last fix can be read from them. "
         f"(d) the Retrospective Analysis of Antarctic Tracking Data writes its individual id inside the free-text eventRemarks field, not in organismID; "
         f"it was not parsed. "
         f"PRECISION: positions are exactly as OBIS serves them, and OBIS often holds a thinned copy: {hourly} of these datasets state in "
         f"dataGeneralizations that they keep only the first fix per hour, the IMOS acoustic dataset gives daily detection counts (so its fixes carry "
-        f"a date only), and {cell} OBIS-SEAMAP datasets titled 'aggregated per 1-degree cell' give only the centre of a 1-degree cell "
-        f"(their accM is 111319.49 m). For acoustic telemetry the position is the receiver that heard the tag. "
-        f"method 'other' ({release_only} animals) means the newest record OBIS holds is the tagging or release event, with the position noted by the tagging team; "
+        f"a date only). For acoustic telemetry the position is the receiver that heard the tag. "
+        f"method 'release' ({release_only} animals) means the newest record OBIS holds is the tagging or release event, with the position noted by the tagging team; "
         f"OBIS does not say what kind of tag those animals carry. method comes from the record's samplingProtocol or eventType, else from occurrenceRemarks, "
         f"else from the dataset title or abstract, and is 'unknown' when none of them names one. accM is the record's coordinateUncertaintyInMeters. "
         f"TIME: an eventDate with a time and a zone designator is used exactly; without a zone or without a time ({date_only} animals) only the day is certain, "

@@ -559,7 +559,7 @@ def method_from_protocol(proto, bor):
         return None
     s = proto.lower()
     if re.search(r"tag attachment|tracking tags|^(capture|recapture|release|surgery)$|tomahawk", s):
-        return "other"            # the tagging / capture / release event recorded by people, not a telemetry fix
+        return "release"          # the tagging / capture / release event recorded by people, not a telemetry fix
     if "acoustic" in s:
         return "acoustic"
     if re.search(r"\bgps\b|device type= ?gps", s):
@@ -751,7 +751,7 @@ def assemble(included, info, disc, results, order):
         f"can be older than the latest fix on the original platform. Acoustic telemetry positions are the receiver's. "
         f"Times without a zone designator are read as UTC, as GBIF indexes them. 'sci' is GBIF's interpreted scientificName; "
         f"'species' and 'taxonKey' are GBIF backbone values of the same record. method comes from the record's samplingProtocol, "
-        f"otherwise from the dataset's own description ('unknown' when it names none or several); 'other' marks a tagging or release event "
+        f"otherwise from the dataset's own description ('unknown' when it names none or several); 'release' marks a tagging or release event "
         f"recorded by people when that is the organism's latest record. accM is the record's coordinateUncertaintyInMeters. "
         f"n is the number of georeferenced records GBIF holds for the organismID in that dataset; track holds the most recent fixes that were read (at most 40)."
     )

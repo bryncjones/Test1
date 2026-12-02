@@ -25,9 +25,9 @@
   --faint: #76839b;
   --line: rgba(237, 241, 247, 0.14);
   /* Three realm hues: the largest set that stays distinguishable for colour-blind viewers when any two marks can touch. */
-  --air: #d28e05;
-  --land: #e24d8b;
-  --water: #338ced;
+  --air: #d28e05;     /* birds */
+  --land: #e24d8b;    /* mammals */
+  --water: #338ced;   /* fish, reptiles and other animals */
   --unknown: #8d97aa;
   --focus: #b9dcff;
   --good: #0aac23;
@@ -211,6 +211,7 @@ details.about summary { cursor: pointer; font-weight: 500; }
   .brand { max-width: calc(100% - 32px); top: calc(env(safe-area-inset-top, 0px) + 12px); }
   .brand h1 { font-size: 1.5rem; }
   .brand p { font-size: 0.82rem; margin-top: 4px; }
+  .sheet-open .brand p { display: none; }   /* the open sheet pushes the globe up under the brand; keep only the name */
   .console {
     top: auto; left: 0; right: 0; bottom: 0; width: auto;
     height: min(74%, 620px);
@@ -246,7 +247,7 @@ details.about summary { cursor: pointer; font-weight: 500; }
   </div>
   <div id="cursorLL" aria-hidden="true">&nbsp;</div>
   <div class="scale" id="scale" hidden><div class="bar" id="scaleBar"></div><span id="scaleLabel"></span></div>
-  <div class="credit" id="credit">Earth image: NASA Blue Marble. Coastlines and borders: Natural Earth.</div>
+  <div class="credit" id="credit">Earth image: Blue Marble (NASA), from the three-globe package. Coastlines and borders: Natural Earth.</div>
 </div>
 
 <aside class="console" id="console" aria-label="Animals, filters and sources">
@@ -339,17 +340,20 @@ function llToArr(lat, lon, r, out, o = 0) {
 const vecToLL = (v) => { const r = Math.hypot(v.x, v.y, v.z); return { lat: Math.asin(clamp(v.y / r, -1, 1)) / DEG, lon: Math.atan2(-v.z, v.x) / DEG }; };
 
 // ---------- vocabulary ----------
+// Colour carries three taxonomic classes only: with marks that can touch anywhere, three hues are the most that stay
+// distinguishable for colour-blind viewers. The finer groups are plain chips. None of this says where an animal lives.
 const REALMS = [
-  { key: 'air', label: 'Birds', css: '--air', hex: '#d28e05' },
-  { key: 'land', label: 'Land animals', css: '--land', hex: '#e24d8b' },
-  { key: 'water', label: 'Aquatic animals', css: '--water', hex: '#338ced' },
+  { key: 'birds', label: 'Birds', css: '--air', hex: '#d28e05' },
+  { key: 'mammals', label: 'Mammals', css: '--land', hex: '#e24d8b' },
+  { key: 'others', label: 'Fish, reptiles and other animals', css: '--water', hex: '#338ced' },
   { key: 'unknown', label: 'Not classified', css: '--unknown', hex: '#8d97aa' },
 ];
 const GROUP_INFO = {
-  'bird': ['Birds', 0], 'land-mammal': ['Land mammals', 1], 'bat': ['Bats', 1], 'reptile': ['Land and freshwater reptiles', 1],
-  'amphibian': ['Amphibians', 1], 'land-invertebrate': ['Insects and other land invertebrates', 1],
-  'marine-mammal': ['Marine mammals', 2], 'sea-turtle': ['Sea turtles', 2], 'shark-ray': ['Sharks and rays', 2], 'fish': ['Bony fish', 2],
-  'aquatic-invertebrate': ['Aquatic invertebrates', 2], 'other': ['Not classified', 3],
+  'bird': ['Birds', 0],
+  'marine-mammal': ['Whales, seals and sea cows', 1], 'bat': ['Bats', 1], 'mammal': ['Other mammals', 1],
+  'shark-ray': ['Sharks, rays and chimaeras', 2], 'fish': ['Other fish', 2], 'sea-turtle': ['Sea turtles', 2], 'reptile': ['Other reptiles', 2],
+  'amphibian': ['Amphibians', 2], 'insect-arachnid': ['Insects and arachnids', 2], 'invertebrate': ['Other invertebrates', 2],
+  'other': ['Not classified', 3],
 };
 const METHOD_INFO = {
   gps: ['GPS tag', 'A GPS receiver on the animal recorded this fix.'],
@@ -358,6 +362,7 @@ const METHOD_INFO = {
   acoustic: ['Acoustic tag', 'This is the position of the underwater receiver that heard the tag, not of the animal itself.'],
   radio: ['Radio tag', 'Located by radio signal.'],
   satellite: ['Satellite tag', 'The platform does not say whether this fix is GPS or Argos.'],
+  release: ['Tagging or release site', 'The newest public record is the moment this animal was tagged or released. No later fix is published, so this is where it was let go, not where its tag has reported from.'],
   sighting: ['Sighting by a person', 'Where the observer reported seeing the animal. It carries no tag.'],
   other: ['Other method', 'The platform lists another positioning method.'],
   unknown: ['Method not stated', 'The platform does not say how this position was obtained.'],
@@ -399,7 +404,7 @@ const globeMat = new THREE.ShaderMaterial({
       gl_FragColor = vec4(c, 1.0);
     }`,
 });
-scene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 160, 80), globeMat));
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), globeMat));
 
 // Atmosphere: a slightly larger shell seen from behind, brightest where it meets the limb.
 const HALO_R = 1.075;
@@ -411,10 +416,13 @@ scene.add(new THREE.Mesh(new THREE.SphereGeometry(HALO_R, 96, 48), new THREE.Sha
     void main(){ float i = pow(clamp(-vN.z / uEdge, 0.0, 1.0), 2.6); gl_FragColor = vec4(vec3(0.32, 0.56, 0.95) * i * 0.55, 1.0); }`,
 })));
 
+// Lines ride a hair above the sphere mesh (its flat facets dip up to 0.00008 below radius 1) so the depth test keeps them
+// visible on the near side only. 0.00012 is under 1 km: too little to shift a line against the marks, even zoomed right in.
+const LINE_R = 1.00012;
 // Graticule every 30 degrees.
 {
   const pts = [], v = [];
-  const push = (lat, lon) => { llToArr(lat, lon, 1.0004, v); pts.push(v[0], v[1], v[2]); };
+  const push = (lat, lon) => { llToArr(lat, lon, LINE_R, v); pts.push(v[0], v[1], v[2]); };
   for (let lon = -180; lon < 180; lon += 30) for (let lat = -88; lat < 88; lat += 2) { push(lat, lon); push(lat + 2, lon); }
   for (let lat = -60; lat <= 60; lat += 30) for (let lon = -180; lon < 180; lon += 2) { push(lat, lon); push(lat, lon + 2); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
@@ -434,7 +442,7 @@ fetch('data/borders.json').then((r) => r.ok ? r.json() : null).then((b) => {
       let x = line[0], y = line[1];
       for (let i = 2; i < line.length; i += 2) {
         const nx = x + line[i], ny = y + line[i + 1];
-        llToArr(y / 100, x / 100, 1.0007, a); llToArr(ny / 100, nx / 100, 1.0007, c);
+        llToArr(y / 100, x / 100, LINE_R, a); llToArr(ny / 100, nx / 100, LINE_R, c);
         pts.push(a[0], a[1], a[2], c[0], c[1], c[2]);
         x = nx; y = ny;
       }
@@ -446,7 +454,7 @@ fetch('data/borders.json').then((r) => r.ok ? r.json() : null).then((b) => {
 }).catch(() => {});
 
 // ---------- animal marks ----------
-const POINT_R = 1.0016;
+const POINT_R = 1;   // marks sit exactly on the surface, so a mark never shifts off its coordinates when seen at an angle
 // Marks are screen-facing sprites, so the depth buffer cannot hide them cleanly (the globe would bite into each one).
 // Each mark is instead dropped once it passes the horizon: a point p on the unit sphere is in view when p . camera > 1.
 const HORIZON = `float facing = dot(normalize(position), cameraPosition) - 1.0;
@@ -518,7 +526,7 @@ function buildLayer(src, file) {
   const points = new THREE.Points(g, mat);
   points.frustumCulled = false; points.renderOrder = kind ? 2 : 3;
   scene.add(points);
-  return { src, key: src.key, kind, n, cols: c, sparse: file.sparse || {}, datasets: file.datasets, pos, state, realm, cellStart: counts, cellItems: items, points, mat, names: null, tracks: new Map() };
+  return { src, key: src.key, kind, n, cols: c, sparse: file.sparse || {}, urlPrefix: file.urlPrefix || null, datasets: file.datasets, pos, state, realm, cellStart: counts, cellItems: items, points, mat, names: null, tracks: new Map() };
 }
 
 // Selection marker and track.
@@ -797,8 +805,8 @@ function describe(L, i) {
     first: c.t0 ? c.t0[i] : null, fixes: c.n ? c.n[i] : null, acc: c.acc ? c.acc[i] : null,
     method: methodKeys[c.m[i]], group: groupKeys[t.g], realm: REALMS[L.realm[i]],
     kindLabel: L.kind ? 'Sighting' : 'Tagged animal',
-    url: safeUrl(L.sparse.url?.[i]) || safeUrl(ds?.url), also: L.sparse.also?.[i] || null, credit: L.sparse.credit?.[i] || null,
-    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null,
+    url: safeUrl(L.urlPrefix ? L.urlPrefix + c.name[i] : L.sparse.url?.[i]) || safeUrl(ds?.url), also: L.sparse.also?.[i] || null, credit: L.sparse.credit?.[i] || null,
+    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null, namedAs: L.sparse.as?.[i] || null,
   };
 }
 const trimNum = (v, dp) => { const s = v.toFixed(dp); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s; };
@@ -844,21 +852,29 @@ async function loadTrack(L, i) {
   if (!L.tracks.has(chunk)) {
     L.tracks.set(chunk, fetch(`data/tracks/${L.key}.${chunk}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
   }
-  const flat = (await L.tracks.get(chunk))[i];
-  return flat && flat.length >= 6 ? flat : null;
+  const packed = (await L.tracks.get(chunk))[i];
+  if (!packed || packed.length < 6) return null;
+  // Stored as integer differences: lon and lat in 1e-5 degrees, time in seconds. Unpack to [lon, lat, t, ...] in degrees.
+  const flat = new Array(packed.length);
+  let lon = 0, lat = 0, t = 0;
+  for (let k = 0; k < packed.length; k += 3) {
+    lon += packed[k]; lat += packed[k + 1]; t += packed[k + 2];
+    flat[k] = lon / 1e5; flat[k + 1] = lat / 1e5; flat[k + 2] = t;
+  }
+  return flat;
 }
 
 function drawTrack(flat) {
   const n = flat.length / 3, pos = [], col = [], dots = [];
   const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), arr = [];
   for (let k = 0; k < n; k++) {
-    llToArr(flat[k * 3 + 1], flat[k * 3], 1.0012, arr); b.set(arr[0], arr[1], arr[2]);
+    llToArr(flat[k * 3 + 1], flat[k * 3], 1, arr); b.set(arr[0], arr[1], arr[2]);
     dots.push(b.x, b.y, b.z);
     if (k > 0) {
       // Follow the great circle between two fixes so the line hugs the surface. The line only joins fixes; it is not a recorded path.
       const ang = a.angleTo(b), steps = clamp(Math.ceil(ang / (1.5 * DEG)), 1, 90);
       for (let s = k === 1 ? 0 : 1; s <= steps; s++) {
-        p.copy(a).lerp(b, s / steps).normalize().multiplyScalar(1.0012);
+        p.copy(a).lerp(b, s / steps).normalize().multiplyScalar(LINE_R * 1.00005);
         const f = (k - 1 + s / steps) / (n - 1);
         pos.push(p.x, p.y, p.z); col.push(1, 1, 1, 0.12 + 0.78 * f);
       }
@@ -905,7 +921,7 @@ function renderCard(a, track) {
     a.acc != null ? h('span', { class: 'note', text: 'Uncertainty as reported by the platform.' }) : null);
   if (!a.L.kind) {
     const bits = [];
-    if (a.fixes != null) bits.push(`${fmtInt(a.fixes)} fixes held by the platform`);
+    if (a.fixes != null) bits.push(a.fixes === 1 ? '1 fix held by the platform' : `${fmtInt(a.fixes)} fixes held by the platform`);
     if (a.first != null) bits.push(`first fix ${fmtTime(a.first, true)}`);
     if (track) {
       const n = track.length / 3, days = (track[track.length - 1] - track[2]) / 86400;
@@ -919,7 +935,7 @@ function renderCard(a, track) {
     h('span', { class: 'note', text: `${a.L.src.name}${a.also ? ` (also published on ${a.also.map((k) => layers.find((x) => x.key === k)?.src.name || k).join(', ')})` : ''}` }));
   if (a.ds?.license || a.credit) fact('Licence', a.ds?.license || 'Not stated', a.credit ? h('span', { class: 'note', text: `Observer: ${a.credit}` }) : null);
   if (a.ds?.citation) fact('Credit', h('span', { class: 'note', style: 'margin-top:0', text: a.ds.citation.length > 420 ? a.ds.citation.slice(0, 420) + '…' : a.ds.citation }));
-  if (a.t.given && a.t.sci && a.t.given !== a.t.sci) fact('Named as', h('span', { class: 'sci', text: a.t.given }), h('span', { class: 'note', text: 'The name the platform uses for this animal.' }));
+  if (a.namedAs) fact('Named as', h('span', { class: 'sci', text: a.namedAs }), h('span', { class: 'note', text: 'The name the platform gives this animal. The name above is the one GBIF treats as accepted.' }));
 
   card.replaceChildren(
     h('div', { class: 'card-top' },
@@ -977,8 +993,9 @@ function buildFilterUI(index) {
       facetEls.groups.set(gi, { b, num }); chips.append(b);
     }
     const num = h('span', { class: 'num', style: 'color:var(--muted);font:400 0.78rem var(--font-data)' });
-    facetEls.realms.set(r, { num, members: members.map((m) => m[1]) });
-    realmBox.append(h('div', { class: 'realm' }, h('div', { class: 'realm-head' }, realmDot(realm), h('span', { text: realm.label }), num), members.length > 1 ? chips : null));
+    const box = h('div', { class: 'realm' }, h('div', { class: 'realm-head' }, realmDot(realm), h('span', { text: realm.label }), num), members.length > 1 ? chips : null);
+    facetEls.realms.set(r, { num, box, members: members.map((m) => m[1]) });
+    realmBox.append(box);
     if (members.length === 1) { // a realm with one group needs no chip row; the header toggles it
       const head = realmBox.lastChild.firstChild, gi = members[0][1];
       head.style.cursor = 'pointer'; head.setAttribute('role', 'button'); head.setAttribute('tabindex', '0'); head.setAttribute('aria-pressed', 'true');
@@ -1004,9 +1021,9 @@ function buildFilterUI(index) {
   if (index.density) {
     const input = h('input', { type: 'checkbox', id: 'src-density' });
     input.addEventListener('change', () => { filters.density = input.checked; if (input.checked) loadDensity(index.density); applyFilters(); });
-    const total = index.density.totalRecords;
+    const total = index.density.recordsDrawn ?? index.density.totalRecords;
     box.append(h('label', { class: 'layer', for: 'src-density' }, input, h('span', { class: 'dot', style: '--c: transparent; box-shadow: inset 0 0 0 5px rgba(237,241,247,0.5)' }),
-      h('span', { class: 'lname' }, 'Everywhere animals are on record', h('span', { class: 'lsub', text: `Density of ${total ? fmtInt(total) + ' ' : ''}GBIF animal records. A glow, not individual animals.` })), h('span', { class: 'num' })));
+      h('span', { class: 'lname' }, 'Everywhere animals are on record', h('span', { class: 'lsub', text: `Where ${total ? fmtInt(total) + ' ' : ''}GBIF records of animals were made. A glow, not individual animals.` })), h('span', { class: 'num' })));
   }
   // Methods
   const mbox = $('#methods');
@@ -1024,7 +1041,11 @@ function renderFacetCounts(groupCount, methodCount) {
     if (el.b.tagName === 'BUTTON') el.b.hidden = groupCount[gi] === 0 && filters.groups.has(gi) && !anyFilterNarrowing();
     else el.b.style.opacity = filters.groups.has(gi) ? '1' : '0.45';
   }
-  for (const [, el] of facetEls.realms) el.num.textContent = fmtInt(el.members.reduce((s, gi) => s + (filters.groups.has(gi) ? groupCount[gi] : 0), 0));
+  for (const [, el] of facetEls.realms) {
+    el.num.textContent = fmtInt(el.members.reduce((s, gi) => s + (filters.groups.has(gi) ? groupCount[gi] : 0), 0));
+    // A class with nothing in it at all (for example "Not classified" when every name resolved) is not listed.
+    el.box.hidden = !anyFilterNarrowing() && el.members.every((gi) => groupCount[gi] === 0);
+  }
   for (const [mi, el] of facetEls.methods) {
     el.b.setAttribute('aria-pressed', String(filters.methods.has(mi)));
     el.num.textContent = fmtInt(methodCount[mi]);
@@ -1080,7 +1101,7 @@ function runSearch() {
   const sp = [];
   taxa.forEach((t, tx) => {
     if (!perTaxon.has(tx)) return;
-    const hay = `${t.common || ''}\n${t.sci || ''}\n${t.given || ''}`.toLowerCase();
+    const hay = `${t.common || ''}\n${t.sci || ''}\n${(t.aka || []).join('\n')}`.toLowerCase();
     if (hay.includes(q)) sp.push([tx, perTaxon.get(tx)]);
   });
   sp.sort((a, b) => b[1] - a[1]);
@@ -1119,7 +1140,8 @@ function reveal(x) {
 // ---------- bottom sheet (phones) ----------
 function openSheet(open) {
   if (sheet.classList.contains('open') === open) return;
-  sheet.classList.toggle('open', open); sheetToggle.setAttribute('aria-expanded', String(open)); layout();
+  sheet.classList.toggle('open', open); sheetToggle.setAttribute('aria-expanded', String(open));
+  document.body.classList.toggle('sheet-open', open); layout();
 }
 sheetToggle.addEventListener('click', () => openSheet(!sheet.classList.contains('open')));
 
@@ -1140,7 +1162,7 @@ function renderAbout(index) {
       h('p', { text: 'When two platforms publish the same study and the same animal ID, the animal is drawn once, using the copy with the newest fix.' }),
       h('ul', null, merged.map(([k, n]) => h('li', { text: `${fmtInt(n)} × ${k}` })))) : null,
     h('div', null, h('h3', { text: 'How precise is a position?' }),
-      h('p', { text: 'The coordinates are shown exactly as published. How close they are to the animal depends on the method. The figures below are typical values from the tracking literature, given as rough guidance; they are not reported by the platforms. Where a platform reports an uncertainty for a record, the animal’s card shows it.' }),
+      h('p', { text: 'The coordinates are shown exactly as published. How close they are to the animal depends on the method. The figures below are rough, typical values given as general guidance. They do not come from the platforms and were not checked against a cited source for this page. Where a platform reports an uncertainty for a record, the animal’s card shows it.' }),
       h('ul', null,
         h('li', { text: 'GPS tag: usually within tens of metres.' }),
         h('li', { text: 'Argos: from about 250 m to several kilometres, depending on the quality class of the fix.' }),
@@ -1150,7 +1172,10 @@ function renderAbout(index) {
     h('div', null, h('h3', { text: 'Names and status' }),
       h('p', { text: 'Scientific names are shown as matched to the GBIF backbone taxonomy, with the platform’s own spelling kept on the card when it differs. Common names and Red List categories come from GBIF’s species service at snapshot time and can be out of date.' })),
     h('div', null, h('h3', { text: 'Base map' }),
-      h('p', { text: 'Earth image: NASA Blue Marble, as distributed with the three-globe package. Coastlines and borders: Natural Earth 1:50m via world-atlas. Borders are for orientation only.' })));
+      h('p', { text: 'Earth image: the file earth-blue-marble.jpg shipped with the three-globe package. Its name and appearance say NASA Blue Marble; the exact NASA product was not traced. Coastlines and borders: Natural Earth 1:50m via the world-atlas package. Borders are for orientation only.' })),
+    index.density ? h('div', null, h('h3', { text: 'The glow layer' }),
+      h('p', { text: `Switch on “Everywhere animals are on record” to see where GBIF holds occurrence records of animals of any kind: sightings, museum specimens, samples and machine observations, from the year 1500 on. It draws ${fmtInt(index.density.recordsDrawn ?? 0)} records (GBIF map data generated ${String(index.density.mapDataGenerated || '').replace('T', ' ').replace('Z', ' UTC')}). Each pixel is one cell of about 0.088 degrees, brighter where there are more records, on a logarithmic scale.` }),
+      h('p', { text: 'It shows where people have recorded animals, which follows roads, cities and survey effort as much as it follows animals. It is not corrected for the smaller ground area of cells near the poles.' })) : null);
 }
 
 function loadDensity(d) {

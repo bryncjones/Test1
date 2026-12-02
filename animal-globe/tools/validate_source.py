@@ -9,7 +9,7 @@ import math
 import sys
 from datetime import datetime, timezone
 
-METHODS = {"gps", "argos", "geolocator", "acoustic", "radio", "satellite", "sighting", "other", "unknown"}
+METHODS = {"gps", "argos", "geolocator", "acoustic", "radio", "satellite", "release", "sighting", "other", "unknown"}
 KINDS = {"telemetry", "sighting"}
 MAX_TRACK = 40
 MIN_T = -631152000000  # 1950-01-01

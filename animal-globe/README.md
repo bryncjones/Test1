@@ -1,0 +1,101 @@
+# Tagged Earth
+
+A globe of animals that carry tracking tags, drawn at the last position each open data platform publishes for them. Click an animal to see its species, exact coordinates, the time of that fix, how the position was obtained, the uncertainty the platform reports (if any), its recent track, and the study and licence it comes from. Sightings reported by people are a separate, labelled layer.
+
+`index.html` plus the `data/` folder is the whole app. It uses three.js from a CDN and has no build step.
+
+## What it shows, and what it does not
+
+- **One dot is one tagged animal** at the newest position its platform will hand over without a login. Many tags stopped reporting years ago, so a dot is where that animal was last recorded, not where it is now. A white rim marks a fix from the last 30 days.
+- **This is a snapshot**, not a live feed. The date is shown in the panel. Re-run the tools below to refresh it.
+- **It is far from every tagged animal on Earth.** Most tracking data is not public. Movebank, for example, lists only its fully public studies to anonymous users.
+- **Open rings are sightings** from iNaturalist: a recent sample of research-grade observations, not tagged animals.
+- **The optional glow layer** shows where GBIF holds any occurrence record of an animal. It follows recording effort as much as animals.
+
+Exact counts, the fetch time of each source, and each source's coverage limits are in the page under **About the data and its limits**, and in `data/index.json`.
+
+## Sources
+
+All are read without credentials.
+
+| Platform | What is taken | How an animal's position is chosen |
+|---|---|---|
+| [Movebank](https://www.movebank.org) | Every study its public JSON service lists as fully public | Newest valid fix across the animal's location sensors, plus up to 40 recent fixes as a track |
+| [OBIS](https://obis.org) | Datasets that are tracking data by their own metadata and whose records carry an `organismID` | Newest record per organism in each dataset |
+| [GBIF](https://www.gbif.org) | Occurrence datasets from telemetry and bio-logging whose records carry an `organismID` | Newest georeferenced record per organism in each dataset |
+| [iNaturalist](https://www.inaturalist.org) | The most recently observed research-grade animal observations with open coordinates and a CC0, CC BY or CC BY-NC licence, up to 1,500 per iconic taxon | Each observation as reported |
+| GBIF density (glow layer) | GBIF's own density tiles for all georeferenced animal records | One pixel per 0.088-degree cell, brightness on a log scale |
+
+Left out on purpose: records that cannot be tied to one individual (no `organismID`), OBIS-SEAMAP datasets "aggregated per 1-degree cell" (a cell centre and a list of animals, not a fix), fixes the platform flags as outliers, fixes at exactly 0,0 or dated in the future, and people or test tags.
+
+The same study is often published on two platforms. When two datasets share a DOI or a Movebank study id and an animal has the same owner-given ID in both, it is drawn once, using the copy with the newest fix.
+
+## How precise a position is
+
+Coordinates are shown exactly as the platform publishes them. How close they are to the animal depends on the method, which each card states:
+
+- **GPS tag**, **Argos**, **light-level geolocator**, **radio tag**: the tag's own fix, with very different accuracy between methods.
+- **Acoustic tag**: the position of the underwater receiver that heard the tag, not of the animal.
+- **Tagging or release site**: the newest public record is the moment the animal was tagged. No later fix is published.
+- **Sighting**: where the observer placed it.
+
+When a platform reports an uncertainty for a record, the card shows it. Otherwise it says "Not reported for this record". Nothing is estimated.
+
+## Names
+
+Species names are matched to the GBIF backbone taxonomy (`tools/enrich_taxa.py`). An exact match gives the accepted name, an English common name, a group and the IUCN Red List category GBIF holds. A fuzzy or genus-only match never replaces the platform's name. When the accepted name differs from what the platform wrote, the card shows both. Groups are taxonomic and say nothing about habitat.
+
+## Run it
+
+```sh
+python3 -m http.server 8000
+# open http://localhost:8000/
+```
+
+The page fetches its own `data/` files, so open it through a web server rather than as a file. GitHub Pages works.
+
+## Refresh the data
+
+The tools need Python 3 with the standard library only (`fetch_gbif_density.py` also needs Pillow). Every response is cached under `.cache/`, and each fetcher takes a time budget, so a run can be stopped and resumed.
+
+```sh
+python3 tools/fetch_movebank.py            # strictly one request at a time: Movebank allows one per IP
+python3 tools/fetch_obis.py --budget-min 55
+python3 tools/fetch_gbif.py --budget-min 55   # repeat until its notes say every dataset was reached
+python3 tools/fetch_inat.py
+python3 tools/fetch_gbif_density.py
+python3 tools/enrich_taxa.py               # names, groups, Red List categories
+python3 tools/build.py                     # writes data/index.json, data/animals.*.json, data/tracks/
+```
+
+Each fetcher writes `data/src/<key>.json` following `tools/SOURCE_SCHEMA.md` and refuses to write a file that breaks that contract (`tools/validate_source.py`). `data/src/` is not committed. Each file's `notes` field says what was covered and what was left out; the page shows it.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `index.html` | The page: globe, panel, search, filters |
+| `data/index.json` | Sources, taxa, totals |
+| `data/animals.<key>.json` | One columnar file per platform |
+| `data/tracks/<key>.<n>.json` | Recent tracks, 1,000 animals per file, loaded when an animal is selected |
+| `data/gbif-density.png`, `data/gbif-density.json` | The glow layer and its exact description |
+| `data/earth.jpg`, `data/borders.json` | Base map |
+| `tools/` | Fetchers, the contract, the name resolver and the merge step |
+
+## Credits and licences
+
+- Tracking data belongs to the owners of each study or dataset. The card for each animal names the study, its licence and its citation where the platform gives them. Movebank's public JSON service does not give a study's licence or citation, so those are blank here; see the study's page on Movebank, whose general terms of use apply.
+- iNaturalist observations are shown with their observer's name and licence (CC0, CC BY or CC BY-NC).
+- Names, common names and Red List categories: GBIF backbone taxonomy and species API.
+- Earth image: `earth-blue-marble.jpg` from the [three-globe](https://github.com/vasturiano/three-globe) package (MIT). Its name and appearance say NASA Blue Marble; the exact NASA product was not traced.
+- Coastlines and borders: Natural Earth 1:50m via the `world-atlas` package. Borders are for orientation only.
+
+Check each provider's current terms before any public or commercial use.
+
+## Known limits
+
+- Two platforms that were planned are not included yet: IMOS animal tracking (Australia) and the Ocean Tracking Network's own server. Many of their datasets are present through OBIS.
+- Movebank's public service withholds some recent fixes and does not return per-fix error estimates, so Movebank animals show no reported accuracy.
+- OBIS and GBIF often hold a thinned copy of a study (for example the first fix of each hour), so the newest record there can be older than the newest fix on the original platform.
+- The Earth image is 4096 by 2048 pixels, so the ground blurs when zoomed in close. Coordinates in the card stay exact.
+- If this folder is served from the same origin as another app with a service worker, that worker may serve a cached copy of the data for one reload after a refresh.

@@ -38,7 +38,7 @@ Every value must come from a live response of the source's API. Nothing is inven
 | `sci` | string or null | Scientific name exactly as the source gives it. Do not correct or expand it. |
 | `lat`, `lon` | number | WGS84 decimal degrees of the **most recent valid fix** the API offers, at the source's full precision. Never rounded, never 0,0. |
 | `t` | integer | Epoch **milliseconds** UTC of that fix. Not in the future. |
-| `method` | string | How the position was obtained: `gps`, `argos` (Argos Doppler), `geolocator` (light level), `acoustic` (the position is the receiver that heard the tag), `radio` (VHF or automated radio), `satellite` (satellite tag where the source does not say GPS or Argos), `sighting`, `other`, `unknown`. |
+| `method` | string | How the position was obtained: `gps`, `argos` (Argos Doppler), `geolocator` (light level), `acoustic` (the position is the receiver that heard the tag), `radio` (VHF or automated radio), `satellite` (satellite tag where the source does not say GPS or Argos), `release` (the newest public record is the tagging or release event, at the position the tagging team noted), `sighting`, `other`, `unknown`. |
 | `accM` | number or null | Positional uncertainty in metres **only if the source reports one for this record** (for example `coordinateUncertaintyInMeters`, iNaturalist `positional_accuracy`). Otherwise `null`. Do not put typical sensor accuracies here. |
 | `tPrecision` | `"datetime"` or `"date"`, optional | `date` when the source gives only a day. Default `datetime`. |
 | `tFirst` | integer, optional | Epoch ms of the earliest fix known for this individual. |

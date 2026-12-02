@@ -26,9 +26,10 @@ CHUNK = 1000
 # When the same individual is published on two platforms, the copy with the newest fix wins;
 # on a tie the platform that is closer to the data owner wins (earlier in this list).
 PRIORITY = ["movebank", "imos", "otn", "obis", "gbif", "inat"]
-METHOD_LIST = ["gps", "argos", "geolocator", "acoustic", "radio", "satellite", "sighting", "other", "unknown"]
-GROUPS = ["bird", "land-mammal", "bat", "marine-mammal", "sea-turtle", "reptile", "amphibian", "shark-ray", "fish",
-          "land-invertebrate", "aquatic-invertebrate", "other"]
+METHOD_LIST = ["gps", "argos", "geolocator", "acoustic", "radio", "satellite", "release", "sighting", "other", "unknown"]
+# Groups are taxonomic (see tools/enrich_taxa.py, rule 3). They say nothing about where an animal lives.
+GROUPS = ["bird", "marine-mammal", "bat", "mammal", "shark-ray", "fish", "sea-turtle", "reptile", "amphibian",
+          "insect-arachnid", "invertebrate", "other"]
 assert set(METHOD_LIST) == METHODS
 
 
@@ -39,6 +40,15 @@ def taxon_key(a):
     if a.get("common"):
         return "common:" + a["common"]
     return None
+
+
+def tidy_case(name):
+    """'sockeye salmon' -> 'Sockeye Salmon'. Platforms differ in how they capitalise common names; nothing is lowered."""
+    if not name:
+        return name
+    small = {"of", "and", "the", "in", "on", "de", "la", "du", "van", "von"}
+    words = " ".join(name.split()).split(" ")
+    return " ".join(w if (i and w in small) else w[:1].upper() + w[1:] for i, w in enumerate(words))
 
 
 def norm_alias(s):
@@ -152,9 +162,9 @@ def main():
             if given and given != t["sci"] and given not in t["aka"] and len(t["aka"]) < 8:
                 t["aka"].append(given)       # other spellings the platforms use, so search can find them
             if not t["common"] and source_common.get(k):
-                t["common"] = source_common[k].most_common(1)[0][0]
+                t["common"] = tidy_case(source_common[k].most_common(1)[0][0])
             return taxon_index[ident]
-        common = r.get("common") or (source_common[k].most_common(1)[0][0] if source_common.get(k) else None)
+        common = tidy_case(r.get("common") or (source_common[k].most_common(1)[0][0] if source_common.get(k) else None))
         group = r.get("group") if r.get("group") in GROUPS else "other"
         sci = r.get("sci") or given              # accepted name when resolved, else the name as given
         taxa.append({
@@ -231,10 +241,23 @@ def main():
                 sparse["stage"][j] = a["lifeStage"]
             tr = a.get("track")
             if tr and len(tr) > 1:
-                flat = []
+                # Integers, each fix as the difference from the one before: [lon, lat, t, dlon, dlat, dt, ...] with
+                # lon and lat in 1e-5 degrees (about a metre) and t in seconds. The last fix itself stays at full
+                # precision in the main columns; this only draws the line.
+                flat, plon, plat, pt = [], 0, 0, 0
                 for lon, lat, t in tr:
-                    flat += [round(lon, 5), round(lat, 5), t // 1000]
+                    ilon, ilat, it = round(lon * 1e5), round(lat * 1e5), t // 1000
+                    flat += [ilon - plon, ilat - plat, it - pt]
+                    plon, plat, pt = ilon, ilat, it
                 tracks.setdefault(j // CHUNK, {})[j] = flat
+        # When every record's own link is one fixed prefix plus its id (iNaturalist), keep the prefix once.
+        url_prefix = None
+        if len(sparse["url"]) == len(cols["name"]) and cols["name"]:
+            first = sparse["url"][0]
+            if first.endswith(cols["name"][0]):
+                cand = first[: len(first) - len(cols["name"][0])]
+                if all(sparse["url"][j] == cand + cols["name"][j] for j in range(len(cols["name"]))):
+                    url_prefix, sparse["url"] = cand, {}
         # Drop columns that carry nothing, so the page can tell "not reported" from "zero".
         for c in ("t0", "n", "acc"):
             if all(v is None for v in cols[c]):
@@ -247,6 +270,8 @@ def main():
             "cols": cols,
             "sparse": {c: v for c, v in sparse.items() if v},
         }
+        if url_prefix:
+            out["urlPrefix"] = url_prefix
         fname = f"animals.{key}.json"
         (DATA / fname).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for chunk, obj in tracks.items():
@@ -266,7 +291,11 @@ def main():
         print(f"{key}: {count} animals in {len(ds_ids)} datasets ({size:.2f} MB), {dropped_dupe} cross-platform copies dropped, {dropped_kingdom} non-animals dropped")
 
     density_path = DATA / "gbif-density.json"
-    density = json.loads(density_path.read_text(encoding="utf-8")) if density_path.exists() and (DATA / "gbif-density.png").exists() else None
+    density = None
+    if density_path.exists() and (DATA / "gbif-density.png").exists():
+        full = json.loads(density_path.read_text(encoding="utf-8"))   # the page needs only these fields; the rest stays in the file
+        density = {k: full.get(k) for k in ("file", "width", "height", "cellSizeDegrees", "recordsDrawn", "totalRecords",
+                                            "countAsOf", "mapDataGenerated", "license")}
     index = {
         "version": 1, "generatedAt": now_iso(), "groups": GROUPS, "methods": METHOD_LIST,
         "totals": {**totals, "taxa": len(taxa)}, "copiesMerged": dict(pairs),
