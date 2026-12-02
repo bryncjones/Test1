@@ -44,11 +44,13 @@ One output record per animal. Its position is the newest of
     deployment that heard the tag), and
   * the tagging / release event (method "release": the position the tagging team recorded).
 
-OTN publishes no validity flag for a detection, and no statistical screen is applied here. A record
-is set aside only where OTN's own data contradict it (every case is counted in the notes of the
-output, and the receivers and animals concerned are listed there):
+OTN publishes no validity flag for a detection. A record is set aside where OTN's own data
+contradict it (every case is counted in the notes of the output, and the receivers and animals
+concerned are listed there):
   1. a detection dated before the animal's earliest release, or after the expected end date of
-     every tag OTN lists for the animal (otn_aat_tag_releases.expected_enddate);
+     every tag OTN lists for the animal (otn_aat_tag_releases.expected_enddate), unless it lies within
+     AFTER_END_KM of a place where the animal is confirmed before that date (set_anchors) and a
+     second detection of the animal there within an hour confirms it;
   2. a receiver deployment for which OTN states a positional uncertainty of 0.01 or more (the
      columns have no unit; the values equal the difference, in degrees, between two positions
      OTN holds for the deployment);
@@ -58,10 +60,23 @@ output, and the receivers and animals concerned are listed there):
      of the two is set aside);
   4. release coordinates that are a spreadsheet fill-down (latitude and longitude both stepping
      by exactly one degree from record to record).
-One judgement is made that OTN's data do not state (the table IMPOSSIBLE_WATERS / NEVER_FAR
-below): a detection more than 2,000 km from the release site in waters the species cannot have
-reached is set aside.
-A track is left out when two of its consecutive points would need more than 20 km/h.
+One judgement is made that OTN's data do not state (the tables RANGE_KM, IMPOSSIBLE_WATERS,
+INLAND_FAR, CROSSINGS and the Pacific salmon basins below): a detection where the species cannot have
+been is set aside. Then, because OTN matches detections to animals by code alone:
+  5. a detection nearer the release of another animal to which otn_aat_tag_releases gives the same
+     transmitter code, while that animal's tag was live (set_rivals, row_reason);
+  6. a receiver site where such a false match (or a species-impossible one) of an animal was found,
+     for every animal of the same collection released within COHORT_KM of it; and every detection
+     of an animal when at least half of its receiver sites (at least two) hold only false matches
+     (set_suspects);
+  7. a single detection (no second one of the animal within an hour within 5 km) away from every
+     place where the animal is confirmed (isolated, set_anchors, judge);
+  8. for an animal without an expected end date, detections after more than SILENCE_DAYS without
+     any usable record (drop_after_silence; such animals are read whole when rows not read could
+     fill the silence, fetch_all).
+Of the records left, detections in steps that would need more than 20 km/h are set aside
+(drop_impossible_steps). The animal is shown at its newest remaining record; when OTN holds a newer
+detection row that is not used, its time is given as tHeardLater.
 Nothing is modelled, averaged or interpolated. Every HTTP response is cached on disk, so a run
 that is interrupted resumes where it stopped.
 """
@@ -88,6 +103,7 @@ PART_MAX = 2_000_000                # detections per newest-rows request: 3.5 mi
 SAME_SECOND_KM = 5                  # one transmission cannot be heard by receivers farther apart than this
 UNCERTAINTY_MAX = 0.01              # OTN's unlabelled positional uncertainty (evidently degrees): 0.01 is about 1 km
 FAR_KM = 2000                       # detections farther than this from the release site are counted in the notes
+AFTER_END_KM = 5                    # a detection after the expected end date is kept within this of a place the animal was confirmed at
 NEAR_KM = 10                        # "close to the position shown", used only for a count in the notes
 
 TOP_VARS = "detection_reference_id,deployment_id,time,latitude,longitude,detection_reference_type,detection_quality"
@@ -100,52 +116,132 @@ PROJECT_VARS = ("project_reference,datacenter_reference,project_name,project_cit
 TRACK_KMH = 20                      # no animal tagged here keeps this up over more than SAME_SECOND_KM
 NEIGHBOUR_KM = 200                  # beyond this an impossible step says nothing about the receivers (it is a false tag match)
 
-# The one judgement this fetcher makes that OTN's data do not state.
+# The one judgement this fetcher makes that OTN's data do not state: where a species cannot be.
 # OTN matches detections to animals by transmitter code alone, and codes are not unique worldwide,
 # so a tag of another study can be listed under an animal: on 2026-12-02 the public table put snow
-# crabs from the Gulf of St. Lawrence in the Gulf of Mexico, in Norway and in the Red Sea. OTN
-# publishes no flag for this. The table was written on 2026-12-02 after listing every detection
-# more than FAR_KM from the animal's release site by species and region; it holds only cases that
-# leave no room for doubt. A detection is set aside under it only if it is ALSO more than FAR_KM
-# from the animal's release site. Far detections that are possible for the species (bluefin tuna
-# in the Bahamas, Chinook salmon in Alaska, Atlantic salmon off Greenland) or merely doubtful
-# (Atlantic salmon tagged in Canada heard in Norway, spiny dogfish across the Atlantic) are NOT in
-# the table and are shown as OTN gives them; the notes of the output count them.
-NEVER_FAR = {
-    # scientific name as OTN writes it: why no individual is ever 2,000 km from where it was released
-    "Chionoecetes opilio": "snow crab walk on the seabed",
-    "Homarus americanus": "American lobster walk on the seabed",
-    "Microgadus tomcod": "Atlantic tomcod is a small resident fish of estuaries",
-    "Coregonus huntsmani": "Atlantic whitefish lives only in a few lakes of Nova Scotia",
-    "Siganus rivulatus": "marbled spinefoot is a coastal fish of the Red Sea and the eastern Mediterranean",
-    "Salvelinus alpinus": "sea-run Arctic char stay in coastal waters near their river",
-    "Salmo trutta": "sea trout stay in coastal waters and do not cross an ocean",
+# crabs from the Gulf of St. Lawrence in the Gulf of Mexico, in Norway and in the Red Sea, and a
+# tomcod 541 km from its release 6.7 hours after it. OTN publishes no flag for this. The tables
+# below were written on 2026-12-02 after listing, species by species, every detection row read by
+# its distance from the animal's release site and by place. A detection the tables rule out is set
+# aside, at whatever distance; the animal is then shown at its newest remaining record, and the
+# time of the newest record set aside is given as tHeardLater.
+# 1. Species that stay near where they were released: no detection farther than this from the release.
+RANGE_KM = {
+    # scientific name as OTN writes it: (limit in km, why)
+    "Chionoecetes opilio": (200, "snow crab walk on the seabed"),
+    "Homarus americanus": (300, "American lobster walk on the seabed"),
+    "Microgadus tomcod": (100, "Atlantic tomcod is a small resident fish of estuaries"),
+    "Coregonus huntsmani": (200, "Atlantic whitefish lives only in a few lakes and rivers of Nova Scotia"),
+    "Anarhichas lupus": (300, "Atlantic wolffish is a sedentary bottom fish"),
+    "Gadus morhua": (450, "beyond this, most cod rows in these data lie at receiver sites where impossible matches "
+                          "of other species are also listed, or in waters cod cannot reach; rows along the Labrador "
+                          "coast (460 to 570 km), which may be real movements, are set aside with them"),
+    "Salvelinus alpinus": (500, "sea-run Arctic char stay in coastal waters near their river"),
+    "Salmo trutta": (1000, "sea trout stay in coastal waters and do not cross an ocean"),
+    "Siganus rivulatus": (1000, "marbled spinefoot is a coastal fish of the Red Sea and the eastern Mediterranean"),
 }
+# 2. Waters where a species cannot be. Not applied to an animal released inside the same box.
+MARINE = {   # species of salt water only, in these data
+    "Gadus morhua", "Chionoecetes opilio", "Homarus americanus", "Scomber scombrus", "Prionace glauca",
+    "Thunnus thynnus", "Hippoglossus hippoglossus", "Squalus acanthias", "Chelonia mydas", "Anarhichas lupus",
+    "Clupea harengus", "Myoxocephalus scorpius", "Myoxocephalus octodecemspinosus", "Amblyraja radiata",
+    "Somniosus microcephalus", "Paragaleus pectoralis", "Siganus rivulatus",
+}
+GREAT_LAKES = ("the Great Lakes and the inland waters between 41N and 49.5N, 93W and 76W", (41.0, 49.5, -93.0, -76.0))
+UPPER_ST_LAWRENCE = ("the fresh water of the St. Lawrence River above Quebec City, the Richelieu River and Lake Champlain",
+                     (45.0, 47.0, -76.0, -71.25))
+QUEBEC_CITY = ("the fresh water of the St. Lawrence River from Quebec City to the east end of the Ile d'Orleans",
+               (46.5, 47.1, -71.25, -70.8))
+INLAND_NB = ("the inland waters of New Brunswick and Maine north of 45.6N and west of 66.2W", (45.6, 47.5, -68.5, -66.2))
+LAKES_93W = ("the lakes of inland North America near 49.7N 93.8W", (48.0, 51.0, -96.0, -92.0))
+COLD = {"Salmo salar", "Gadus morhua", "Chionoecetes opilio", "Homarus americanus", "Microgadus tomcod",
+        "Salvelinus alpinus", "Anarhichas lupus", "Hippoglossus hippoglossus", "Clupea harengus", "Coregonus huntsmani"}
 IMPOSSIBLE_WATERS = [
     # (region as named in the notes, (south, north, west, east), scientific names that cannot be there)
-    ("the Gulf of Mexico, Florida and the Bahamas", (23.0, 31.5, -98.0, -75.0),
-     {"Salmo salar", "Gadus morhua"}),                       # cold-water fish, absent from subtropical seas
+    ("the Gulf of Mexico, Florida and the Bahamas", (23.0, 31.5, -98.0, -75.0), COLD),   # cold-water species
     ("the central and western Canadian Arctic", (66.0, 76.0, -130.0, -95.0),
-     {"Salmo salar", "Gadus morhua", "Prionace glauca", "Thunnus thynnus", "Anguilla rostrata"}),
-    ("lakes of inland North America near 49.7N 93.8W", (48.0, 51.0, -96.0, -92.0),
-     {"Hippoglossus hippoglossus"}),                         # a marine flatfish 1,500 km from the sea
-    ("the fresh water of the Saint John River, New Brunswick", (45.6, 47.5, -68.5, -66.2),
-     {"Chelonia mydas", "Squalus acanthias"}),               # marine animals; the detections are in fresh water, some in winter
+     COLD | {"Prionace glauca", "Thunnus thynnus", "Anguilla rostrata", "Scomber scombrus", "Squalus acanthias",
+             "Chelonia mydas", "Siganus rivulatus"}),
+    (GREAT_LAKES[0], GREAT_LAKES[1], MARINE),
+    (UPPER_ST_LAWRENCE[0], UPPER_ST_LAWRENCE[1], MARINE),
+    (QUEBEC_CITY[0], QUEBEC_CITY[1], MARINE),
+    (INLAND_NB[0], INLAND_NB[1], MARINE),
+    (LAKES_93W[0], LAKES_93W[1], MARINE),
 ]
+# 3. Inland fresh waters that no animal released far away in another water system reaches: every
+#    species, if the animal was released more than INLAND_FAR_KM away and outside the box.
+INLAND_FAR_KM = 300
+INLAND_FAR = [GREAT_LAKES, UPPER_ST_LAWRENCE, LAKES_93W]
+# 4. Ocean crossings: (description, release box, detection box, species)
+CROSSINGS = [
+    ("tagged in North American or Greenland waters and heard in European waters",
+     (-90.0, 90.0, -180.0, -40.0), (35.0, 90.0, -20.0, 60.0), {"Salmo salar", "Squalus acanthias"}),
+    ("tagged in European waters and heard on the North American coast south of 55N",
+     (35.0, 90.0, -20.0, 60.0), (20.0, 55.0, -100.0, -57.0), {"Salmo salar", "Squalus acanthias"}),
+    ("tagged in British or Irish waters and heard on the coast of Norway",
+     (49.0, 61.0, -11.0, 2.0), (57.5, 72.0, 4.5, 32.0), {"Squalus acanthias"}),
+]
+# 5. Pacific salmon and trout (genus Oncorhynchus) of two river systems. A fish released in the Columbia
+#    basin is not in the fresh water of the Fraser basin, and a fish released farther north (British
+#    Columbia, Puget Sound) is not in the fresh water of the Columbia and Snake rivers, at any distance.
+#    On 2026-12-02 OTN listed BC smolts at Columbia dams in the next year's smolt run, moving downstream.
+COLUMBIA_RELEASE = [(45.9, 46.4, -124.1, -123.3),          # the Columbia estuary (releases only)
+                    (45.3, 46.4, -123.3, -121.5),          # the lower Columbia up to the Bonneville area
+                    (42.0, 49.0, -121.5, -110.0)]          # the Columbia and Snake rivers above it, in the US
+COLUMBIA_FRESH = ("the fresh water of the Columbia and Snake rivers (the river above 123.3W, and the basin in the US "
+                  "east of 121.5W)", COLUMBIA_RELEASE[1:])
+FRASER_FRESH = ("the fresh water of the Fraser basin (east of 122.85W between 49N and 56N, without the Columbia "
+                "tributaries of southern British Columbia)",
+                [(49.0, 56.0, -122.85, -121.0), (49.7, 56.0, -121.0, -119.9), (50.6, 51.4, -119.9, -118.95)])
+NORTH_OF_COLUMBIA_LAT = 47.0                                # released at or north of this and outside the Columbia basin
+
+
+def salmon_basin(sci, home, lat, lon):
+    """The basin rule (table 5) for an animal released at home: a reason, or None."""
+    if not (sci and sci.startswith("Oncorhynchus ") and home):
+        return None
+    from_columbia = any(inbox(b, *home) for b in COLUMBIA_RELEASE)
+    if from_columbia and any(inbox(b, lat, lon) for b in FRASER_FRESH[1]):
+        return f"{sci} released in the Columbia basin and heard in {FRASER_FRESH[0]}"
+    if not from_columbia and home[0] >= NORTH_OF_COLUMBIA_LAT and any(inbox(b, lat, lon) for b in COLUMBIA_FRESH[1]):
+        return f"{sci} released north of the Columbia basin and heard in {COLUMBIA_FRESH[0]}"
+    return None
+
+
+PAIR_MS = 3600000                   # a detection is confirmed by another of the same animal within this time ...
+COHORT_KM = 10                      # animals of one collection released within this of each other share a code series
+ALL_ROWS_MAX = 50_000              # rule 11: an animal with at most this many detection rows can be read whole
+SILENCE_DAYS = 300                  # without an expected end date: a detection after this long without any record is not used
+SHARED_MIN_SITES = 2                # code evidently shared: at least this many sites, and at least half the sites, are false
+MIN_SEP_MS = 10000                  # rows closer in time than this are one transmission (a doubled decode, or one ping heard twice)
+FOREIGN_MIN = 2                     # a site where at least this many other animals had false matches is a false-match site
+FOREIGN_HOME_KM = 50                # ... and is not used for an animal released farther than this from it
+
+
+def inbox(box, lat, lon):
+    s_, n_, w_, e_ = box
+    return s_ <= lat <= n_ and w_ <= lon <= e_
 
 
 def impossible(sci, home, lat, lon):
     """The reason a detection cannot be this animal (a key for the notes), or None.
 
-    home: (lat, lon) of the animal's first release. Applies only beyond FAR_KM from it."""
-    if not sci or not home or km(home[0], home[1], lat, lon) <= FAR_KM:
+    home: (lat, lon) of the animal's first release, or None."""
+    if not sci:
         return None
-    if sci in NEVER_FAR:
-        return sci + " more than 2,000 km from its release site"
-    for region, (s_, n_, w_, e_), species in IMPOSSIBLE_WATERS:
-        if sci in species and s_ <= lat <= n_ and w_ <= lon <= e_:
+    if home and sci in RANGE_KM and km(home[0], home[1], lat, lon) > RANGE_KM[sci][0]:
+        return f"{sci} more than {RANGE_KM[sci][0]:,} km from its release site"
+    for region, box, species in IMPOSSIBLE_WATERS:
+        if sci in species and inbox(box, lat, lon) and not (home and inbox(box, *home)):
             return sci + " in " + region
-    return None
+    if home:
+        for region, box in INLAND_FAR:
+            if inbox(box, lat, lon) and not inbox(box, *home) and km(home[0], home[1], lat, lon) > INLAND_FAR_KM:
+                return f"{sci} in {region}, released more than {INLAND_FAR_KM} km away"
+        for what, rbox, dbox, species in CROSSINGS:
+            if sci in species and inbox(rbox, *home) and inbox(dbox, lat, lon):
+                return f"{sci} {what}"
+    return salmon_basin(sci, home, lat, lon)
 
 
 _print_lock = threading.Lock()
@@ -260,6 +356,8 @@ class Otn:
         self.workers = workers
         self.max_age_h = max_age_h
         self.failed = []         # (tag project, why) for detection queries that could not be completed
+        self.before_failed = []  # animals for which a fetch_before request failed or could not be asked
+        self.silence_failed = [] # animals for which a fetch_all request failed
         self.resp_times = []     # when each response used was fetched (file time of its cache entry)
 
     def get(self, url, **kw):
@@ -425,14 +523,30 @@ class Otn:
         with ThreadPoolExecutor(self.workers) as ex:
             list(ex.map(one, trackers))
 
+    def fetch_all(self, inds):
+        """Every detection row of each of these animals (one request per animal). Returns {animal id: rows};
+        animals whose request failed are added to self.silence_failed."""
+        out = {}
+
+        def one(ind):
+            try:
+                out[ind] = self.erddap("otn_aat_detections", TOP_VARS + "&detection_reference_id=" + lit(ind))
+            except HttpError as e:
+                self.silence_failed.append(ind)
+                log(f"  all rows of {ind}: FAILED {e}")
+
+        with ThreadPoolExecutor(self.workers) as ex:
+            list(ex.map(one, sorted(inds)))
+        return out
+
     def fetch_before(self, wants):
         """For animals whose newest rows at some deployment all fall after the tag's expected end date:
         the newest row at or before that date at every deployment (one small request per animal).
 
         wants: {animal id: expected end date, epoch ms}. Returns {animal id: rows}; animals whose request
-        failed or could not be asked are in self.before_failed.
+        failed or could not be asked are added to self.before_failed.
         """
-        out, self.before_failed = {}, []
+        out = {}
         lo = iso_ms(self.det_time_coverage_start)
 
         def one(item):
@@ -650,6 +764,7 @@ def add_row(o, reg, c, r, now, refetched=False):
             c["det_rows_same_second_twice"] += 1      # the same second at the same deployment: one detection
         return False
     g[t] = (lat, lon, text(r.get("detection_quality")))
+    reg[ind].pop("_pts", None)                       # the sorted copy that isolated() keeps is out of date
     return True
 
 
@@ -670,16 +785,185 @@ def site(lat, lon):
     return (round(lat, 4), round(lon, 4))
 
 
-def row_reason(a, t, lat, lon):
+def row_reason(a, t, lat, lon, dep=None):
     """Why a detection row cannot be this animal according to OTN's tables or the species table, or None."""
     start, end = a["window"]
     if start is not None and t < start:
         return "before_release"
     if end is not None and t > end:
-        return "after_expected_end"
+        # expected_enddate is OTN's estimate of the battery life. Past it, a detection is kept only at
+        # (within AFTER_END_KM of) a place where the animal is confirmed before that date: one of its
+        # releases or a confirmed detection inside the window that passed every test (a["anchors"], set
+        # by set_anchors once the contradicted receivers are known; until then no such row is kept), and
+        # only if another detection of the animal at that place within an hour confirms it.
+        if not any(km(alat, alon, lat, lon) <= AFTER_END_KM for alat, alon in a.get("anchors", ())):
+            return "after_expected_end"
+        if isolated(a, dep, t, lat, lon):
+            return "after_expected_end_single"
     if impossible(a["sci"], first_release(a), lat, lon):
         return "impossible_for_species"
+    home = first_release(a)
+    for _, ys, ye, ylat, ylon in a.get("rivals", ()):
+        # OTN lists the same transmitter code for another animal whose tag was live at this time, and the
+        # detection lies nearer that animal's release: the detection is evidently of the other tag
+        if ys <= t and (ye is None or t <= ye) and (home is None or km(ylat, ylon, lat, lon) < km(home[0], home[1], lat, lon)):
+            return "shared_code"
     return None
+
+
+def isolated(a, dep, t, lat, lon):
+    """True when no other detection row of the animal lies within PAIR_MS and SAME_SECOND_KM of this one.
+
+    A single decode with no second one nearby in time is what a false detection (a collision of other
+    tags' transmissions, or another tag with the same code passing by) looks like. When the row is the
+    oldest one read at its deployment and OTN holds older rows there that were not read, a confirming
+    row could be among them; the row is then treated as isolated (the older record is preferred)."""
+    pts = a.get("_pts")
+    if pts is None:
+        pts = a["_pts"] = sorted((tt, la, lo) for g in a["rows"].values() for tt, (la, lo, _) in g.items())
+        a["_ts"] = [p[0] for p in pts]
+    import bisect
+    i = bisect.bisect_left(a["_ts"], t - PAIR_MS)
+    while i < len(pts) and pts[i][0] <= t + PAIR_MS:
+        tt, la, lo = pts[i]
+        if abs(tt - t) >= MIN_SEP_MS and km(la, lo, lat, lon) <= SAME_SECOND_KM:
+            return False
+        i += 1
+    return True
+
+
+def norm_code(code):
+    """A transmitter code with leading zeros dropped from each numeric part: 'A69-1105-083' and 'A69-1105-83' are one id."""
+    if not code:
+        return code
+    return "-".join(p.lstrip("0") or "0" if p.isdigit() else p for p in code.strip().upper().split("-"))
+
+
+def set_rivals(o, reg):
+    """For every animal: the other animals that OTN's release table gives the same transmitter code
+    (transmittername), with the life of that tag: [(other animal, release ms, expected end ms or None, lat, lon)]."""
+    by_code = defaultdict(list)
+    for r in o.e_releases:
+        code = norm_code(text(r.get("transmittername")))
+        ind = r["release_reference_id"]
+        t = iso_ms(r.get("time"))
+        if r["release_reference_type"] != "ANIMAL" or not code or not text(ind) or t is None:
+            continue
+        lat, lon = r.get("latitude"), r.get("longitude")
+        if not good_pos(lat, lon):
+            continue
+        by_code[code].append((ind, t, iso_ms(r.get("expected_enddate")), lat, lon))
+    o.shared_codes = sum(1 for v in by_code.values() if len({x[0] for x in v}) > 1)
+    for code, tags in by_code.items():
+        if len({x[0] for x in tags}) < 2:
+            continue
+        for ind in {x[0] for x in tags}:
+            if ind in reg:
+                reg[ind].setdefault("rivals", []).extend(x for x in tags if x[0] != ind)
+
+
+FALSE_MATCH = ("impossible_for_species", "shared_code")
+
+
+def set_suspects(o, reg):
+    """Two tests that use what the other tests found.
+
+    1. Cohort: a receiver site where a detection of one animal was set aside as impossible for the species or
+       as another tag's code is not used for any animal of the same collection released within COHORT_KM of
+       that animal: such animals carry tags of one code series, and the false matches come from another
+       project's tags of the same series.
+    2. Code evidently shared: when, of the receiver sites at which an animal's rows were read, at least
+       SHARED_MIN_SITES and at least half have only rows set aside as false matches, its code is evidently
+       carried by other tags too, and none of its detections is used.
+    Sets a["cohort_bad"] (list of (lat, lon)) and a["code_shared"]."""
+    bad_by_coll = defaultdict(list)          # collection -> [(release lat, lon), {false sites}]
+    for ind, a in reg.items():
+        home = first_release(a)
+        if not a["rows"] or home is None:
+            continue
+        sites = set()
+        for dep, g in a["rows"].items():
+            for t, (lat, lon, _) in g.items():
+                if judge(o, ind, a, dep, t, lat, lon, stage=1) in FALSE_MATCH:
+                    sites.add(site(lat, lon))
+        if sites:
+            bad_by_coll[a["coll"] or a["proj"]].append((home, sites))
+    o.cohort_animals, o.shared_animals = set(), set()
+    # sites where detections of animals of any collection were set aside as false matches
+    false_at = defaultdict(set)              # site -> {(animal, collection)}
+    for ind, a in reg.items():
+        home = first_release(a)
+        if not a["rows"] or home is None:
+            continue
+        for dep, g in a["rows"].items():
+            for t, (lat, lon, _) in g.items():
+                if judge(o, ind, a, dep, t, lat, lon, stage=1) in FALSE_MATCH:
+                    false_at[site(lat, lon)].add((ind, a["coll"] or a["proj"]))
+    o.false_sites = {s: v for s, v in false_at.items() if len({x[0] for x in v}) >= FOREIGN_MIN}
+    grid = defaultdict(list)                 # 0.1-degree cells; +-1 cell in latitude and +-2 in longitude cover 5 km up to about 75N
+    for s in o.false_sites:
+        grid[(int(s[0] // 0.1), int(s[1] // 0.1))].append(s)
+    for ind, a in reg.items():
+        a["foreign_bad"] = []
+        home = first_release(a)
+        if not a["rows"] or home is None:
+            continue
+        mine = a["coll"] or a["proj"]
+        near = set()
+        for dep, g in a["rows"].items():
+            for t, (lat, lon, _) in g.items():
+                cy, cx = int(lat // 0.1), int(lon // 0.1)
+                for s in (x for dy in (-1, 0, 1) for dx in (-2, -1, 0, 1, 2) for x in grid.get((cy + dy, cx + dx), ())):
+                    who = o.false_sites[s]
+                    others = {x[0] for x in who if x[0] != ind and x[1] != mine}
+                    if len(others) >= FOREIGN_MIN and km(s[0], s[1], lat, lon) <= SAME_SECOND_KM \
+                            and km(home[0], home[1], s[0], s[1]) > FOREIGN_HOME_KM:
+                        near.add(s)
+        a["foreign_bad"] = sorted(near)
+    for ind, a in reg.items():
+        a["cohort_bad"], a["code_shared"] = [], False
+        if not a["rows"]:
+            continue
+        home = first_release(a)
+        if home is not None:
+            pts = set()
+            for h2, sites in bad_by_coll.get(a["coll"] or a["proj"], ()):
+                if km(h2[0], h2[1], home[0], home[1]) <= COHORT_KM:
+                    pts |= sites
+            a["cohort_bad"] = sorted(pts)
+    for ind, a in reg.items():
+        if not a["rows"]:
+            continue
+        per_site = defaultdict(set)
+        for dep, g in a["rows"].items():
+            for t, (lat, lon, _) in g.items():
+                r = judge(o, ind, a, dep, t, lat, lon, stage=2)
+                per_site[site(lat, lon)].add(r in FALSE_MATCH or r in ("false_match_site_of_cohort", "false_match_site_of_others"))
+        false_sites = [s for s, v in per_site.items() if v == {True}]
+        if len(false_sites) >= SHARED_MIN_SITES and 2 * len(false_sites) >= len(per_site):
+            a["code_shared"] = True
+            o.shared_animals.add(ind)
+
+
+def set_anchors(o, reg):
+    """For every animal with detections: the places where it is confirmed (its release positions, and every
+    row that passes every other test and is confirmed by a second detection within PAIR_MS; for an animal with
+    an expected end date only rows up to that date). Rows after the end date at these places are then kept
+    (row_reason), and a single detection away from all of them is not used (judge)."""
+    found = {}
+    for ind, a in reg.items():
+        start, end = a["window"]
+        if not a["rows"]:
+            continue
+        pts = {(v[0], v[1]) for v in a["rels"].values()}
+        for dep, g in a["rows"].items():
+            for t, (lat, lon, _) in g.items():
+                if (end is None or t <= end) and judge(o, ind, a, dep, t, lat, lon, stage=2) is None \
+                        and not isolated(a, dep, t, lat, lon):
+                    pts.add((lat, lon))
+        found[ind] = sorted(pts)
+    for ind, pts in found.items():
+        reg[ind]["anchors"] = pts
 
 
 def find_contradictions(o, reg):
@@ -779,19 +1063,36 @@ def first_release(a):
     return v[0], v[1]
 
 
-def judge(o, ind, a, dep, t, lat, lon):
-    """Why a detection row is set aside, or None if it is used."""
+def judge(o, ind, a, dep, t, lat, lon, stage=3):
+    """Why a detection row is set aside, or None if it is used.
+
+    stage 1: OTN's tables, the receiver tests and the species tables; 2: also the cohort and shared-code
+    tests (set_suspects); 3: also the single-detection test (needs set_anchors)."""
     if dep in o.unc_big:
         return "uncertain_deployment"
     if dep in o.bad_deployments:
         return "contradicted_deployment"
     if (ind, dep, t) in o.bad_rows:
         return "same_second_elsewhere"
-    return row_reason(a, t, lat, lon)
+    r = row_reason(a, t, lat, lon, dep)
+    if r or stage < 2:
+        return r
+    if a.get("code_shared"):
+        return "code_evidently_shared"
+    if any(km(blat, blon, lat, lon) <= SAME_SECOND_KM for blat, blon in a.get("cohort_bad", ())):
+        return "false_match_site_of_cohort"
+    if any(km(blat, blon, lat, lon) <= SAME_SECOND_KM for blat, blon in a.get("foreign_bad", ())):
+        return "false_match_site_of_others"
+    if stage < 3:
+        return None
+    if isolated(a, dep, t, lat, lon) and not any(km(alat, alon, lat, lon) <= AFTER_END_KM
+                                                 for alat, alon in a.get("anchors", ())):
+        return "single_unconfirmed"
+    return None
 
 
-def newest_used(o, ind, a):
-    """The newest usable row at each deployment.
+def newest_used(o, ind, a, stage=3):
+    """The newest usable row at each deployment (judged at the given stage, see judge).
 
     Returns ([(t, lat, lon, deployment, quality)], {deployment: reason} for deployments with none,
     Counter of rows set aside by reason).
@@ -801,7 +1102,7 @@ def newest_used(o, ind, a):
         hit = None
         for t in sorted(g, reverse=True):
             lat, lon, qual = g[t]
-            reason = judge(o, ind, a, dep, t, lat, lon)
+            reason = judge(o, ind, a, dep, t, lat, lon, stage)
             if reason is None:
                 hit = (t, lat, lon, dep, qual)
                 break
@@ -821,9 +1122,117 @@ def needs_older(o, reg):
     for ind, a in reg.items():
         if not a["rows"] or a["window"][1] is None:
             continue
-        _, none, _ = newest_used(o, ind, a)
+        _, none, _ = newest_used(o, ind, a, stage=1)
         if any(reason == "after_expected_end" and a["gn"].get(dep, 0) > len(a["rows"][dep]) for dep, reason in none.items()):
             wants[ind] = a["window"][1]
+    return wants
+
+
+def impossible_legs(events):
+    """Indexes i for which events[i] -> events[i + 1] is more than SAME_SECOND_KM and faster than TRACK_KMH."""
+    out = []
+    for i, (e1, e2) in enumerate(zip(events, events[1:])):
+        d = km(e1[4], e1[3], e2[4], e2[3])
+        if d > SAME_SECOND_KM and d > TRACK_KMH * (e2[0] - e1[0]) / 3600000:
+            out.append(i)
+    return out
+
+
+def drop_impossible_steps(events):
+    """Remove detections until no two consecutive records of the animal need an impossible speed.
+
+    events: oldest first, (t, 0 release / 1 detection, deployment, lon, lat, quality). At least one of
+    the two records of such a step is wrong (position, clock or another tag with the same code). A
+    release is the tagging team's own record and is never removed. In each round the detection(s) in
+    the most impossible steps are removed (in A -> B -> C with both steps impossible, B); detections that
+    tie are all removed, because nothing says which is right. Steps between two releases are left alone.
+    Returns (kept events, removed events)."""
+    dropped = []
+    while True:
+        count = Counter()
+        for i in impossible_legs(events):
+            for j in (i, i + 1):
+                if events[j][1] == 1:
+                    count[j] += 1
+        if not count:
+            return events, dropped
+        top = max(count.values())
+        gone = {j for j, k in count.items() if k == top}
+        dropped += [events[j] for j in sorted(gone)]
+        events = [e for j, e in enumerate(events) if j not in gone]
+
+
+def drop_after_silence(events, records):
+    """For an animal without an expected end date: remove every detection that follows more than SILENCE_DAYS
+    without any usable record of the animal, and every later detection up to the next release. Without an end
+    date nothing limits how long a code stays attributed to the animal, and a code heard again after a long
+    silence is often another tag.
+
+    events: the records used for the position and track (see kept_events). records: (t, 0 release / 1
+    detection) for every release and every detection row read that passes every test (not only the newest
+    row per deployment that events holds). Returns (kept events, removed events, [(silence start, end)])."""
+    gaps, spans, prev, quiet = [], [], None, False
+    for t, kind in sorted(records):
+        if kind == 0:
+            if quiet:
+                spans[-1][1] = t
+            quiet = False
+        elif quiet:
+            continue
+        elif prev is not None and t - prev > SILENCE_DAYS * 86400000:
+            gaps.append((prev, t))
+            spans.append([t, None])
+            quiet = True
+            continue
+        prev = t
+    kept, removed = [], []
+    for e in events:
+        if e[1] == 1 and any(lo <= e[0] and (hi is None or e[0] < hi) for lo, hi in spans):
+            removed.append(e)
+        else:
+            kept.append(e)
+    return kept, removed, gaps
+
+
+def gap_unverified(a, gap):
+    """True when OTN holds rows of the animal that were not read and that could lie inside the gap (t0, t1):
+    at some deployment more rows exist than were read, and the oldest row read there is later than t0."""
+    t0, _ = gap
+    if a.get("complete"):
+        return False
+    return any(a["gn"].get(dep, 0) > len(g) and g and min(g) > t0 for dep, g in a["rows"].items())
+
+
+def kept_events(o, ind, a):
+    """The records of the animal that are used, oldest first: (dets, none, why, events, dropped, quiet, gaps).
+
+    events: (t, 0 release / 1 detection, deployment, lon, lat, quality); at equal times a detection sorts last."""
+    dets, none, why = newest_used(o, ind, a) if a["rows"] else ([], {}, Counter())
+    events = [(t, 0, "", v[1], v[0], None) for t, v in a["rels"].items()]
+    events += [(t, 1, dep, lon, lat, qual) for (t, lat, lon, dep, qual) in dets]
+    events.sort(key=lambda e: (e[0], e[1], e[2], e[3], e[4]))
+    events, dropped = drop_impossible_steps(events)
+    quiet, gaps = [], []
+    if a["window"][1] is None and dets:
+        records = [(t, 0) for t in a["rels"]]
+        records += [(t, 1) for dep, g in a["rows"].items() for t, (lat, lon, _) in g.items()
+                    if judge(o, ind, a, dep, t, lat, lon) is None]
+        events, quiet, gaps = drop_after_silence(events, records)
+    return dets, none, why, events, dropped, quiet, gaps
+
+
+def silence_wants(o, reg):
+    """Animals with a silence (rule 11) inside which rows not read could lie, and that have at most
+    ALL_ROWS_MAX detection rows: {animal: the end of the first such gap, epoch ms}. All their rows are then read."""
+    wants = {}
+    for ind, a in reg.items():
+        if a["window"][1] is not None or not a["rows"] or a.get("not_animal") or a["n"] > ALL_ROWS_MAX:
+            continue
+        gaps = kept_events(o, ind, a)[6]
+        for gap in gaps:
+            if gap_unverified(a, gap):
+                wants[ind] = gap[1] - 1000
+                break
     return wants
 
 
@@ -849,8 +1258,12 @@ def assemble(o, reg, c):
     o.far_kept = defaultdict(set)        # species -> animals with a usable detection more than FAR_KM from the release
     o.left_out_fill_down = set()
     o.named = defaultdict(set)           # animals named in the notes, by reason
+    o.impossible_step_rows = {}
+    o.far_shown = defaultdict(set)       # species -> animals shown at a detection more than FAR_KM from the release
     o.have_end = set()
     o.no_end_collections = Counter()     # animals with detections but without an expected end date, by collection
+    o.silence_rows = {}                  # animal -> detections not used because they follow a long silence
+    o.by_reason = defaultdict(set)       # reason (judge) -> animals with rows set aside for it
     for ind in sorted(reg):
         a = reg[ind]
         if a.get("not_animal"):
@@ -858,9 +1271,10 @@ def assemble(o, reg, c):
             continue
         if a["window"][1] is not None:
             o.have_end.add(ind)
-        dets, none, why = newest_used(o, ind, a) if a["rows"] else ([], {}, Counter())
+        dets, none, why, events, dropped, quiet, gaps = kept_events(o, ind, a)
         for reason, k in why.items():
             c["rows_set_aside:" + reason] += k
+            o.by_reason[reason].add(ind)
         for dep, reason in none.items():
             c["deployments_without_usable_row:" + reason] += 1
             # an older row could still be usable, but only the rows read are known
@@ -868,10 +1282,23 @@ def assemble(o, reg, c):
                 c["deployments_not_fully_examined"] += 1
             if reason == "after_expected_end" and a["gn"].get(dep, 0) > len(a["rows"][dep]) and ind in o.before_failed:
                 c["deployments_not_fully_examined"] += 1
-        if not a["rels"] and not dets:
+        if quiet:
+            st["animals_with_detections_after_silence"] += 1
+            st["detections_dropped_after_silence"] += len(quiet)
+            o.silence_rows[ind] = quiet
+            if any(gap_unverified(a, gap) for gap in gaps):
+                st["silence_not_verified"] += 1
+        if dropped:
+            st["animals_with_impossible_step"] += 1
+            st["detections_dropped_impossible_step"] += len(dropped)
+            o.impossible_step_rows[ind] = dropped
+        if not events:
             if ind in o.fill_down_animals:
                 o.left_out_fill_down.add(ind)
                 c["no_position_fill_down_release"] += 1
+            elif dropped:
+                c["no_position_impossible_steps"] += 1
+                o.named["left_out_impossible_steps"].add(ind)
             else:
                 c["no_position_detections_set_aside" if a["n"] else "no_position_at_all"] += 1
             continue
@@ -879,10 +1306,6 @@ def assemble(o, reg, c):
         if not text(coll):
             c["no_collection"] += 1
             continue
-        # every dated position event of this animal, oldest first; at equal times a detection sorts last
-        events = [(t, 0, "", v[1], v[0], None) for t, v in a["rels"].items()]
-        events += [(t, 1, dep, lon, lat, qual) for (t, lat, lon, dep, qual) in dets]
-        events.sort(key=lambda e: (e[0], e[1], e[2], e[3], e[4]))
         last = events[-1]
         t, lon, lat = last[0], last[3], last[4]
         is_det = last[1] == 1
@@ -901,6 +1324,10 @@ def assemble(o, reg, c):
             rec["tFirst"] = events[0][0]      # the earliest record kept: the first release (detections before it are set aside)
         if a["n"] > 0:
             rec["n"] = a["n"]
+        # OTN's newest detection row of this animal, if it is later than the record shown: it is not used
+        raw = max(((tt, dep) for dep, g in a["rows"].items() for tt in g), default=None)
+        if raw is not None and raw[0] > t:
+            rec["tHeardLater"] = raw[0]
         track, prev = [], None
         for e in events:
             pt = [e[3], e[4], e[0]]
@@ -908,24 +1335,11 @@ def assemble(o, reg, c):
                 track.append(pt)
             prev = pt
         if len(track) > 1:
-            track = track[-TRACK_MAX:]
-            too_fast = []                     # indexes of legs no animal can swim
-            for i, (p1, p2) in enumerate(zip(track, track[1:])):
-                d = km(p1[1], p1[0], p2[1], p2[0])
-                if d > SAME_SECOND_KM and d > TRACK_KMH * (p2[2] - p1[2]) / 3600000:
-                    too_fast.append(i)
-            if too_fast:
-                # at least one of the two records of such a leg is wrong (position, clock or animal) and
-                # OTN's data do not say which, so no track is drawn; the position stays OTN's newest record
-                st["track_left_out_impossible_speed"] += 1
-                if too_fast[-1] == len(track) - 2:
-                    st["track_left_out_last_leg_impossible"] += 1
-                    o.named["last_leg_impossible"].add(ind)
-            else:
-                rec["track"] = track
-                st["with_track"] += 1
-                if len(events) > TRACK_MAX:
-                    st["track_cut_to_40"] += 1
+            # no two consecutive points are an impossible step (drop_impossible_steps), so the track is drawn
+            rec["track"] = track[-TRACK_MAX:]
+            st["with_track"] += 1
+            if len(track) > TRACK_MAX:
+                st["track_cut_to_40"] += 1
         if a["sex"] and a["sex"].upper() not in ("U", "UNKNOWN"):
             rec["sex"] = a["sex"]
         if a["stage"] and a["stage"].upper() != "UNKNOWN":
@@ -946,8 +1360,7 @@ def assemble(o, reg, c):
                 st["shown_at_position_with_small_uncertainty"] += 1
             # Is the detection shown the only one of this animal within an hour (the pattern a false match
             # usually has, but also that of a fish swimming past one receiver)? Counted for the notes only.
-            if not any(abs(tt - t) <= 3600000 and not (tt == t and dep == last[2])
-                       for dep, g in a["rows"].items() for tt in g):
+            if isolated(a, last[2], t, lat, lon):
                 st["shown_single_detection"] += 1
                 if len(events) > 1 and km(events[-2][4], events[-2][3], lat, lon) > 100:
                     st["shown_single_detection_over_100km_from_previous"] += 1
@@ -956,6 +1369,7 @@ def assemble(o, reg, c):
             elif km(home[0], home[1], lat, lon) > FAR_KM:
                 st["shown_detection_far_from_release"] += 1
                 o.far_species[a["sci"] or "species not given"] += 1
+                o.far_shown[a["sci"] or "species not given"].add(ind)
         else:
             newest_rel = t if newest_rel is None else max(newest_rel, t)
             if a["rels"][t][3]:
@@ -968,11 +1382,15 @@ def assemble(o, reg, c):
             raw = max(((tt, dep) for dep, g in a["rows"].items() for tt in g), default=None)
             if raw is not None and raw[0] > t:
                 rlat, rlon, _ = a["rows"][raw[1]][raw[0]]
-                reason = judge(o, ind, a, raw[1], raw[0], rlat, rlon)
+                reason = judge(o, ind, a, raw[1], raw[0], rlat, rlon) or (
+                    "after_silence" if any(e[0] == raw[0] and e[2] == raw[1] for e in o.silence_rows.get(ind, ()))
+                    else "impossible_step")
                 st["newest_detection_not_shown"] += 1
                 st["newest_detection_not_shown:" + str(reason)] += 1
                 if reason == "impossible_for_species":
                     o.named["impossible_was_newest"].add(ind)
+                if reason == "impossible_step":
+                    o.named["step_was_newest"].add(ind)
                 if km(rlat, rlon, lat, lon) <= NEAR_KM:
                     st["newest_detection_not_shown_but_near:" + str(reason)] += 1
                 if not is_det:
@@ -983,8 +1401,14 @@ def assemble(o, reg, c):
                         reason = impossible(a["sci"], home, rlat, rlon)
                         if reason and judge(o, ind, a, dep, tt, rlat, rlon) == "impossible_for_species":
                             o.impossible_used[reason].add(ind)
-            if home and any(km(home[0], home[1], d[1], d[2]) > FAR_KM for d in dets):
+            kept_dets = [e for e in events if e[1] == 1]
+            if home and any(km(home[0], home[1], e[4], e[3]) > FAR_KM for e in kept_dets):
                 o.far_kept[a["sci"] or "species not given"].add(ind)
+            end = a["window"][1]
+            if end is not None and any(e[0] > end for e in kept_dets):
+                st["animals_kept_detection_after_end"] += 1
+                if is_det and t > end:
+                    st["shown_detection_after_end"] += 1
             if why["before_release"]:
                 st["animals_with_detections_before_release"] += 1
                 start = a["window"][0]
@@ -993,7 +1417,7 @@ def assemble(o, reg, c):
                     st["animals_all_early_detections_within_2_days"] += 1
             if a["window"][1] is None:
                 o.no_end_collections[coll] += 1
-            if not dets:
+            if not kept_dets:
                 st["animals_no_usable_detection"] += 1
     return animals, used, st, newest_det, newest_rel
 
@@ -1058,22 +1482,33 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
         f"ends on {day(o.newest_raw_det)}, so for most animals the release is the only public position and it can be many years "
         f"old. " + node_sentence(animals),
 
-        "IMPORTANT: OTN matches detections to animals by transmitter code, publishes no validity flag for a detection, and "
-        "its public table is not screened: it contains matches of other tags that happen to use the same code, receivers "
-        "with wrong coordinates and receivers listed twice. This page applies no statistical screen of its own. "
-        "The newest detection OTN lists is shown as it is, except in the cases below, where OTN's own data contradict the "
-        "record. A position shown here can therefore still be a false match, and the data offer no way to tell.",
+        f"IMPORTANT: OTN matches detections to animals by transmitter code and publishes no validity flag for a detection. "
+        f"Its public table is not screened: it contains matches of other tags that happen to use the same code, receivers "
+        f"with wrong coordinates and receivers listed twice. The newest detection OTN lists is shown, except where OTN's own "
+        f"data contradict it (1 to 4 below), where the species cannot have been (5), where reaching it would need an "
+        f"impossible speed (6), where the code evidently belongs to another tag (7 to 9), where a single detection away "
+        f"from every place the animal is confirmed is not confirmed by a second one (10), or where it follows more than "
+        f"{SILENCE_DAYS} days without any record of an animal whose tag has no published end date (11). Then the animal is shown at its newest remaining record, which is older, and the field "
+        f"tHeardLater gives the time of OTN's newest detection row of the animal, which is not used "
+        f"({sum(1 for a in animals if a.get('tHeardLater'))} animals). A position shown can still be a false match that "
+        f"none of these tests recognises.",
 
         f"Set aside because OTN's own tables contradict them: (1) Detections dated before the animal's earliest release "
         f"({c['rows_set_aside:before_release']} of the rows read, {st['animals_with_detections_before_release']} animals) or "
-        f"after the expected end date of every tag OTN lists for the animal (expected_enddate; "
-        f"{c['rows_set_aside:after_expected_end']} of the rows read). An end date exists only for the {with_end} animals with "
+        f"after the expected end date of every tag OTN lists for the animal (expected_enddate, OTN's estimate of the "
+        f"battery life), unless the detection is within {AFTER_END_KM} km of a place where the animal is confirmed before "
+        f"that date (one of its releases, or a detection inside the dates that passes every test here and is confirmed by a "
+        f"second detection within an hour) and is itself confirmed by a second detection of the animal there within an "
+        f"hour ({c['rows_set_aside:after_expected_end']} of the rows read are set aside because they are at no confirmed "
+        f"place, and {c['rows_set_aside:after_expected_end_single']} more of {len(o.by_reason['after_expected_end_single'])} "
+        f"animals because they are single detections at one). An end date exists only for the {with_end} animals with "
         f"detections that are in OTN's release table; for the other {st['animals_with_detections'] - with_end} (mostly "
         f"collections " + ", ".join(k for k, _ in o.no_end_collections.most_common(3)) + ") no end date is published and "
-        f"none is applied. For {st[ns + 'after_expected_end']} animals "
-        f"OTN's newest detection falls after that date and an older record is shown instead; for "
-        f"{st[near + 'after_expected_end']} of them the detection passed over is within {NEAR_KM} km of the position shown, "
-        f"so it is probably the animal's own tag outliving its estimate, and the position shown is then older than the truth. "
+        f"none is applied. For {st['shown_detection_after_end']} animals a detection after the end date at a confirmed "
+        f"place is shown. For {st[ns + 'after_expected_end'] + st[ns + 'after_expected_end_single']} animals OTN's newest detection falls after that date at a place "
+        f"where the animal is not confirmed ({st[ns + 'after_expected_end']}; {st[near + 'after_expected_end']} of these "
+        f"detections are within {NEAR_KM} km of the position shown, but more than {AFTER_END_KM} km from every confirmed "
+        f"place) or is a single detection ({st[ns + 'after_expected_end_single']}), and an older record is shown instead. "
         f"For {st['animals_all_early_detections_within_2_days']} of the {st['animals_with_detections_before_release']} animals "
         f"with detections before their release, those detections are all less than two days before it, which suggests a "
         f"release time stored a day late rather than false detections; setting them aside never changes the position shown, "
@@ -1124,52 +1559,129 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
     used_imp = {k: v for k, v in o.impossible_used.items() if v}
     all_imp = set().union(*used_imp.values()) if used_imp else set()
     parts.append(
-        f"One judgement is made here that OTN's data do not state: a detection more than {FAR_KM:,} km from the animal's "
-        f"release site is set aside when the species cannot have been there. The rule is a short table in "
-        f"tools/fetch_otn.py: " + "; ".join(f"{k} ({v})" for k, v in sorted(NEVER_FAR.items())) + " are never used beyond "
-        f"{FAR_KM:,} km; " + "; ".join(f"{', '.join(sorted(sp))} are not used in {region}" for region, _, sp in IMPOSSIBLE_WATERS)
-        + f". {c['rows_set_aside:impossible_for_species']} of the rows read, of {len(all_imp)} animals, were set aside this way "
-          f"(" + "; ".join(f"{k}: {len(v)}" for k, v in sorted(used_imp.items())) + f"); for "
+        f"(5) One judgement is made here that OTN's data do not state: where a species cannot be. The rules are tables in "
+        f"tools/fetch_otn.py, written after listing every detection row read by species, distance from the release site and "
+        f"place. A detection is set aside (a) when it lies farther from the animal's release site than the species moves: "
+        + "; ".join(f"{k} {v[0]:,} km ({v[1]})" for k, v in sorted(RANGE_KM.items()))
+        + "; (b) in waters the species cannot be in, unless the animal was released there: "
+        + "; ".join(f"{region}: {', '.join(sorted(sp))}" for region, _, sp in IMPOSSIBLE_WATERS)
+        + f"; (c) for any species, in {UPPER_ST_LAWRENCE[0]}, in {GREAT_LAKES[0]} and in {LAKES_93W[0]} when the animal "
+          f"was released outside them more than {INLAND_FAR_KM} km away; (d) "
+        + "; ".join(f"{', '.join(sorted(sp))} {what}" for what, _, _, sp in CROSSINGS)
+        + f" (spiny dogfish do sometimes make these journeys; where the data cannot tell a true one from a false match "
+          f"this rule prefers the older record); (e) Pacific salmon and trout (genus Oncorhynchus) released in the "
+          f"Columbia basin and heard in {FRASER_FRESH[0]}, or released at or north of {NORTH_OF_COLUMBIA_LAT:g}N outside "
+          f"the Columbia basin and heard in {COLUMBIA_FRESH[0]}, at any distance (OTN lists, for example, coho, chinook "
+          f"and sockeye released in British Columbia in 2005 at receivers of the Columbia and Snake rivers in 2006, "
+          f"such as KNTM-4608 and KNTM-4384). "
+          f"{c['rows_set_aside:impossible_for_species']} of the rows read, of {len(all_imp)} animals, were set aside this way "
+          f"(" + "; ".join(f"{k}: {len(v)}" for k, v in sorted(used_imp.items())) + f"). For "
           f"{st[ns + 'impossible_for_species']} of these animals it was OTN's newest detection, and the newest remaining "
           f"record is shown (list C).")
-    kept = sum(len(v) for v in o.far_kept.values())
     parts.append(
-        f"Not set aside, and shown as OTN gives them: {kept} animals have a usable detection more than {FAR_KM:,} km from their "
-        f"release site (" + ", ".join(f"{k} {len(v)}" for k, v in sorted(o.far_kept.items(), key=lambda kv: (-len(kv[1]), kv[0])))
-        + f"), and {st['shown_detection_far_from_release']} of them are shown there ("
-        + ", ".join(f"{k} {v}" for k, v in sorted(o.far_species.items(), key=lambda kv: (-kv[1], kv[0])))
-        + "). Some are journeys the species is known to make (bluefin tuna to the Bahamas and the Strait of Gibraltar, "
-          "Chinook salmon to Alaska, Atlantic salmon to Greenland), which does not prove the single detection; others are "
-          "doubtful (Atlantic salmon tagged in Canada heard in Norway or Scotland "
-          "and the reverse, spiny dogfish tagged in Scotland heard in New Brunswick, green turtles in the Bay of Fundy, an "
-          "eel in Miami) and nothing OTN publishes settles them. False matches nearer than "
-          f"{FAR_KM:,} km cannot be recognised at all and an unknown number is included (for example snow crabs released off "
-          f"Cape Breton are listed at receivers in Passamaquoddy Bay, 600 km away). As a guide to how many positions are open "
-          f"to this doubt: {st['shown_single_detection']} of the {st['acoustic']} detections shown are the only detection of "
-          f"the animal within an hour, which is what a false match usually looks like but also what a fish swimming past one "
-          f"receiver produces, and {st['shown_single_detection_over_100km_from_previous']} of those lie more than 100 km from "
-          f"the animal's previous record.")
-    parts.append(
-        f"'track' ({st['with_track']} animals) is not every detection: it is the release followed by the newest usable detection "
-        f"at each receiver deployment, in time order, newest {TRACK_MAX} points ({st['track_cut_to_40']} were cut to "
-        f"{TRACK_MAX}). Every point is a record OTN publishes. When several receivers heard the animal in the same second, "
-        f"the one whose deployment id sorts last gives the position. For {st['track_left_out_impossible_speed']} animals no "
-        f"track is given because two consecutive points more than {SAME_SECOND_KM} km apart would need more than {TRACK_KMH} "
-        f"km/h, which no tagged animal here can swim: one of the two records has a wrong position, a wrong clock or belongs "
-        f"to another tag, and the data do not say which. Their position is still OTN's newest record; for "
-        f"{st['track_left_out_last_leg_impossible']} of them the impossible step is the last one, so the position shown or "
-        f"the record before it is wrong (list D). "
+        f"(6) Impossible steps. Of the records kept, two consecutive ones more than {SAME_SECOND_KM} km apart that would "
+        f"need more than {TRACK_KMH} km/h, which no animal tagged here keeps up, cannot both be right: one has a wrong "
+        f"position, a wrong clock or belongs to another tag, and the data do not say which. A release is the tagging "
+        f"team's own record and is kept. Of the detections, the one in the most such steps is set aside, round after round "
+        f"(in A, B, C with both steps impossible, B); detections that tie, such as two that contradict only each other, are "
+        f"all set aside, because nothing says which is right. This set aside {st['detections_dropped_impossible_step']} "
+        f"detections of {st['animals_with_impossible_step']} animals (list D); for "
+        f"{st[ns + 'impossible_step']} of them OTN's newest detection was among them and an older record is shown"
+        + (f", and {c['no_position_impossible_steps']} animals are left out because no record remained"
+           if c["no_position_impossible_steps"] else "") + ". "
+        f"'track' ({st['with_track']} animals) is not every detection: it is the releases followed by the newest usable "
+        f"detection at each receiver deployment, in time order, newest {TRACK_MAX} points ({st['track_cut_to_40']} were cut "
+        f"to {TRACK_MAX}), with no impossible step left. Every point is a record OTN publishes. When several receivers "
+        f"heard the animal in the same second, the one whose deployment id sorts last gives the position. "
         f"'n' is the number of detection rows OTN holds for the animal, including rows set aside here, rows OTN lists twice "
         f"under two deployment records, and repeats of the same second at the same deployment "
         f"({c['det_rows_same_second_twice']} among the rows read), so it overstates the number of distinct detections. "
         f"'tFirst' is the time of the earliest record kept for the animal, which is its first release as OTN states it"
         + (f"; it is absent for the {st['detections_but_no_release']} animals without a usable release, because only their "
            f"newest detections were read." if st["detections_but_no_release"] else "; every animal listed has one."))
+    br = o.by_reason
+    parts.append(
+        f"(7) Codes that OTN's release table gives to two animals. OTN's table otn_aat_tag_releases lists the same "
+        f"transmitter code (transmittername) for more than one animal in {o.shared_codes} cases. A detection is set aside "
+        f"when another animal with the same code carried a live tag at that time (between its release and its tag's "
+        f"expected end date, or with no end date) and the receiver is nearer that animal's release site: the detection is "
+        f"evidently of the other tag ({c['rows_set_aside:shared_code']} of the rows read, {len(br['shared_code'])} animals; "
+        f"for {st[ns + 'shared_code']} it was OTN's newest detection). "
+        f"(8) A receiver site where a detection was set aside under (5) or (7) is not used for any animal of the same "
+        f"collection released within {COHORT_KM} km of that animal: animals tagged together carry tags of one code series, "
+        f"and a false match of one is evidence that another project's tags with codes of that series pass that receiver "
+        f"({c['rows_set_aside:false_match_site_of_cohort']} of the rows read, {len(br['false_match_site_of_cohort'])} animals; "
+        f"for {st[ns + 'false_match_site_of_cohort']} it was OTN's newest detection). "
+        f"(9) When at least {SHARED_MIN_SITES} of the receiver sites at which an animal's rows were read, and at least half "
+        f"of them, hold only rows set aside under (5), (7) or (8), the code is evidently carried by other tags too, and none "
+        f"of the animal's detections is used: it is shown at its release ({len(o.shared_animals)} animals, "
+        f"{c['rows_set_aside:code_evidently_shared']} further rows read; for {st[ns + 'code_evidently_shared']} the newest "
+        f"detection was not already set aside for another reason). The animals of (7), (8) and (9) are list E. "
+        f"(8b) A receiver site, or any receiver within {SAME_SECOND_KM} km of it, where detections of at least "
+        f"{FOREIGN_MIN} animals were set aside under (5) or (7) is not used for an animal of another collection released "
+        f"more than {FOREIGN_HOME_KM} km from it: such a site is known to produce false matches of tag codes "
+        f"({c['rows_set_aside:false_match_site_of_others']} of the rows read, "
+        f"{len(br['false_match_site_of_others'])} animals; for {st[ns + 'false_match_site_of_others']} it was OTN's "
+        f"newest detection). This also sets aside true detections of animals that travel far, such as bluefin tuna "
+        f"crossing the Atlantic; the source cannot tell them apart. "
+        f"Transmitter codes are compared with leading zeros removed from each number ('A69-1105-083' is 'A69-1105-83'). "
+        f"Two rows less than {MIN_SEP_MS // 1000} s apart count as one transmission (a receiver that stores a decode "
+        f"twice, or one ping heard by two receivers), so they never confirm each other under (10).")
+    parts.append(
+        f"(10) A single detection, with no second detection of the animal within one hour within {SAME_SECOND_KM} km, is "
+        f"what a false detection (a collision of other tags' transmissions, or another tag with the same code passing by) "
+        f"looks like; the usual screen in acoustic telemetry requires two. Such a detection is not used unless it lies "
+        f"within {AFTER_END_KM} km of a place where the animal is confirmed (a release, or a detection that passes every "
+        f"test and has a second one within an hour). For most animals only the {NEWEST_K} newest rows at each deployment "
+        f"were read, so for the oldest row read at a deployment a confirming older row may exist unread; such a row is "
+        f"treated as single. {c['rows_set_aside:single_unconfirmed']} of the rows read, of "
+        f"{len(br['single_unconfirmed'])} animals, were set aside this way; for {st[ns + 'single_unconfirmed']} animals it "
+        f"was OTN's newest detection and an older record is shown. Of the {st['acoustic']} detections shown, "
+        f"{st['shown_single_detection']} are single detections at a confirmed place, and "
+        f"{st['shown_single_detection_over_100km_from_previous']} of those lie more than 100 km from the animal's previous "
+        f"record kept.")
+    sil = sorted(o.silence_rows)
+    parts.append(
+        f"(11) For an animal without an expected end date nothing limits how long its code is attributed to it. A detection "
+        f"that follows more than {SILENCE_DAYS} days without any usable record of the animal (its releases and the "
+        f"detection rows read that pass every test), and every later detection up to a new release, is not used: {st['detections_dropped_after_silence']} detections of "
+        f"{st['animals_with_detections_after_silence']} animals (list F); for {st[ns + 'after_silence']} animals OTN's newest "
+        f"detection was among them and an older record is shown ({st[near + 'after_silence']} of these newest detections are "
+        f"within {NEAR_KM} km of the position shown). Where rows not read could lie inside the silence, every detection "
+        f"row of the animal was read ({c['animals_read_whole_for_silence']} animals with at most {ALL_ROWS_MAX:,} rows, "
+        f"{c['rows_added_for_silence']} rows added)"
+        + (f"; for {st['silence_not_verified']} animal(s) the silence could not be checked against all of OTN's rows "
+           f"({st['silence_not_verified'] - len(o.silence_failed)} with more rows than that, {len(o.silence_failed)} whose "
+           f"request failed), and the older record is preferred all the same"
+           if st['silence_not_verified'] else "; every silence that remains is confirmed by all of OTN's rows of the animal")
+        + ". A long silence can be real (an animal out of range of every receiver), "
+        f"but the data cannot tell it from another tag with the same code, and the older record is preferred.")
+    kept = sum(len(v) for v in o.far_kept.values())
+    journeys = {
+        "Thunnus thynnus": "Atlantic bluefin tuna tagged off Nova Scotia migrate to the Straits of Florida and the Bahamas "
+                           "and across the Atlantic",
+        "Salmo salar": "Atlantic salmon from North American rivers feed off west Greenland",
+        "Oncorhynchus tshawytscha": "Chinook salmon from the Columbia basin feed in the Gulf of Alaska",
+        "Prionace glauca": "blue sharks cross ocean basins",
+    }
+    far = sorted(o.far_shown)
+    parts.append(
+        f"Kept, and shown as OTN gives them, because they passed every test above: {kept} animals have a usable detection "
+        f"more than {FAR_KM:,} km from their release site ("
+        + ", ".join(f"{k} {len(v)}" for k, v in sorted(o.far_kept.items(), key=lambda kv: (-len(kv[1]), kv[0])))
+        + f"), and {st['shown_detection_far_from_release']} of them are shown there ("
+        + ", ".join(f"{k} {v}" for k, v in sorted(o.far_species.items(), key=lambda kv: (-kv[1], kv[0])))
+        + "): " + "; ".join(f"{k}: {names(v)}" for k, v in sorted(o.far_shown.items())) + ". "
+        + "; ".join(journeys[k] if k in journeys else f"for {k} such a journey has not been checked" for k in far)
+        + (". " if far else "")
+        + "No test can rule out every false match: a position shown remains a receiver that OTN lists as having heard "
+          "the animal's code.")
     if c["deployments_not_fully_examined"] or o.before_failed:
         parts.append(
             f"Only the {NEWEST_K} newest rows of each animal at each deployment were read, plus, for the "
             f"{c['animals_asked_for_rows_before_end']} animals that needed it, the newest row at or before the expected end "
-            f"date at each deployment. At {c['deployments_not_fully_examined']} animal-and-deployment pairs every row read "
+            f"date at each deployment, and for the {c['animals_read_whole_for_silence']} animals of rule (11) every row. "
+            f"At {c['deployments_not_fully_examined']} animal-and-deployment pairs every row read "
             f"was set aside and older rows exist that were not examined"
             + (f" (for {len(o.before_failed)} animals the server refused the request, because it rejects a time limit earlier "
                f"than {(o.det_time_coverage_start or '')[:10]} although older rows exist)" if o.before_failed else "") + ".")
@@ -1177,7 +1689,7 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
         parts.append(
             f"Only the {NEWEST_K} newest rows of each animal at each deployment were read, plus, for the "
             f"{c['animals_asked_for_rows_before_end']} animals that needed it, the newest row at or before the expected end "
-            f"date at each deployment.")
+            f"date at each deployment, and for the {c['animals_read_whole_for_silence']} animals of rule (11) every row.")
     if quality:
         parts.append("OTN marks some receiver deployments in a column named 'Deployment Quality': "
                      + ", ".join(f"for {v} animals the detection shown comes from a deployment marked '{k}'" for k, v in sorted(quality.items()))
@@ -1194,6 +1706,8 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
         + (f" For {st['release_shown_has_two_positions']} animals shown at their release OTN holds two different positions for "
            f"that release time in its two services; the GeoServer animal record is used." if st["release_shown_has_two_positions"] else ""))
     left = []
+    if c["no_position_impossible_steps"]:
+        left.append(f"{c['no_position_impossible_steps']} animals whose only records were detections in impossible steps")
     if c["no_position_detections_set_aside"]:
         left.append(f"{c['no_position_detections_set_aside']} animals without a release whose detections were all set aside")
     if c["no_position_at_all"]:
@@ -1244,7 +1758,15 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
                      + (names(o.fill_down_animals - o.left_out_fill_down) or "none") + ".")
     parts.append("List C, animals with detections set aside as impossible for the species (* = it was the newest detection): "
                  + (", ".join(n + ("*" if n in o.named["impossible_was_newest"] else "") for n in sorted(all_imp)) or "none") + ".")
-    parts.append("List D, animals whose last step is impossibly fast: " + (names(o.named["last_leg_impossible"]) or "none") + ".")
+    parts.append("List D, animals with detections set aside for an impossible step (* = it was the newest detection): "
+                 + (", ".join(n + ("*" if n in o.named["step_was_newest"] else "") for n in sorted(o.impossible_step_rows))
+                    or "none") + ".")
+    parts.append(
+        "List E, animals with detections set aside because the code evidently belongs to another tag (7, 8, 9; * = all "
+        "their detections, rule 9): "
+        + (", ".join(n + ("*" if n in o.shared_animals else "") for n in
+                     sorted(br["shared_code"] | br["false_match_site_of_cohort"] | br["false_match_site_of_others"] | o.shared_animals)) or "none") + ".")
+    parts.append("List F, animals with detections not used after a long silence (11): " + (", ".join(sil) or "none") + ".")
     return " ".join(p for p in parts if p)
 
 
@@ -1262,6 +1784,7 @@ def main():
     log(f"{len(trackers)} tag projects to read detections for")
     o.fetch_detections(trackers)
     reg, c = build_registry(o)
+    set_rivals(o, reg)
     uncertain_deployments(o)
     find_contradictions(o, reg)
     wants = needs_older(o, reg)
@@ -1271,11 +1794,27 @@ def main():
         c["animals_asked_for_rows_before_end"] += 1
         for r in rows:
             c["rows_before_end_added"] += add_row(o, reg, c, r, now, refetched=True)
+    find_contradictions(o, reg)          # again: the added rows can coincide with others
+    set_suspects(o, reg)                 # cohort sites and codes evidently shared
+    set_anchors(o, reg)                  # from here on, rows after the end date at confirmed places are kept
+    # rule 11: where rows not read could fill a long silence, ask for the newest row before its end at every deployment
+    wants = silence_wants(o, reg)
+    log(f"{len(wants)} animals with a long silence are read whole")
+    added = 0
+    for ind, rows in o.fetch_all(wants).items():
+        c["animals_read_whole_for_silence"] += 1
+        for r in rows:
+            added += add_row(o, reg, c, r, now, refetched=True)
+        reg[ind]["complete"] = True
+    c["rows_added_for_silence"] = added
     log(f"requests {o.http.requests}, cache hits {o.http.cache_hits}, failed {len(o.failed)}, "
-        f"older-row requests failed or impossible {len(o.before_failed)}")
+        f"older-row requests failed or impossible {len(o.before_failed) + len(o.silence_failed)}")
     if args.fetch_only:
         return
-    find_contradictions(o, reg)          # again: the added rows can coincide with others
+    if added:
+        find_contradictions(o, reg)
+        set_suspects(o, reg)
+        set_anchors(o, reg)
     animals, used, st, newest_det, newest_rel = assemble(o, reg, c)
     datasets = {coll: dataset_meta(o, coll) for coll in sorted(used)}
     log("read / set aside:", json.dumps(dict(c), sort_keys=True))

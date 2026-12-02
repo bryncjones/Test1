@@ -20,6 +20,16 @@ Placement rules that matter for accuracy (the reasons are in `notes`, which main
     (Detection_QC 1). The newer layer animal_tracking_acoustic_qc_detection_map has no quality
     flags and demonstrably lists rejected detections, so it never places an animal; it confirms
     times and tells which animals were heard again later (field tHeardLater).
+  * Every record for which the layers hold a later row of the same animal that is not used for its position
+    (rejected, outside the on-animal period, a lower Detection_QC, unflagged layer (2)) carries tHeardLater.
+  * Acoustic records whose position is false or cannot be told from a false one are left out (impossible_place: a
+    release position that is a whole-degree typing error, far out at sea and far from every station that heard the
+    animal, or several km inland with no sign of water there; a marine-only species far inland, or detected inside the
+    coastline far from its release, which can be another project's tag with the same code; the coastline is the
+    project's Natural Earth 1:50m data/borders.json, the habitat GBIF's species profiles from api.gbif.org), as are
+    animals whose newest 'valid' detection precedes their release, and the second release record of one tag.
+  * Release times are the corrected instant (wall_clock_as_utc), marked as good to the day; no calendar day is
+    substituted for them.
 
 What the server offers (all confirmed by live probes on 2026-12-02):
   * WFS GetFeature with outputFormat=application/json honours propertyName, CQL_FILTER, sortBy and
@@ -61,7 +71,9 @@ where it left off; whatever is still missing is counted in `notes`.
 import argparse
 import calendar
 import html
+import json
 import math
+import pathlib
 import re
 import threading
 import time
@@ -85,17 +97,50 @@ _used = {"oldest": None, "newest": None}     # when the responses this run used 
 _used_lock = threading.Lock()
 
 
-def get(base, params=None, **kw):
-    """http.get that also remembers how old the response is (the cache file's time), so that
-    fetchedAt can be the time of the oldest response used instead of the time the script ran."""
-    out = http.get(base, params, max_age_h=MAX_AGE_H, **kw)
-    try:
-        mt = http._path(http.url(base, params)).stat().st_mtime
-    except OSError:
-        mt = time.time()
+FETCH_INDEX = http.dir / "fetched_at.json"   # cache file name -> epoch s when that response came from the server
+try:
+    _fetched = json.loads(FETCH_INDEX.read_text())
+except (OSError, ValueError):
+    _fetched = {}
+_fetched_dirty = [False]
+
+
+def save_fetch_index():
+    if _fetched_dirty[0]:
+        tmp = FETCH_INDEX.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_fetched, sort_keys=True))
+        tmp.replace(FETCH_INDEX)
+        _fetched_dirty[0] = False
+
+
+def get(base, params=None, max_age_h=None, **kw):
+    """http.get that also remembers when the response came from the server, so that fetchedAt can be the time
+    of the oldest response used instead of the time the script ran. That time is kept in a sidecar index inside
+    the cache (fetched_at.json), not read from the cache file's modification time, which a copy or restore of the
+    cache would change. A cache entry the index does not know (written before the index existed) is entered
+    with its file time once."""
+    max_age = MAX_AGE_H if max_age_h is None else max_age_h
+    path = http._path(http.url(base, params))
+    name = path.name
     with _used_lock:
-        _used["oldest"] = mt if _used["oldest"] is None else min(_used["oldest"], mt)
-        _used["newest"] = mt if _used["newest"] is None else max(_used["newest"], mt)
+        known = _fetched.get(name) if path.exists() else None
+    if known is not None and time.time() - known >= max_age * 3600:
+        path.unlink()                      # stale by the index's own time: fetch it again
+        known = None
+    t_call = time.time()
+    # with an index time the cache entry is used as it is; without one, the file time decides (legacy entries)
+    out = http.get(base, params, max_age_h=None if known is not None else max_age, **kw)
+    with _used_lock:
+        if known is None:
+            try:
+                mt = path.stat().st_mtime   # written during this call (a fresh response) or a legacy entry
+            except OSError:
+                mt = t_call
+            _fetched[name] = mt
+            _fetched_dirty[0] = True
+        ft = _fetched[name]
+        _used["oldest"] = ft if _used["oldest"] is None else min(_used["oldest"], ft)
+        _used["newest"] = ft if _used["newest"] is None else max(_used["newest"], ft)
     return out
 
 
@@ -150,6 +195,25 @@ SAFE_ID_RX = re.compile(r"^[A-Za-z0-9._-]+$")
 DAY_MS = 86400000
 SERVER_TZ = ZoneInfo("Australia/Hobart")   # the zone the GeoServer applies to zone-less timestamps (see wall_clock_as_utc)
 HOUR_MS = 3600000
+
+# Screen for places where the animal cannot be, or where a rule cannot tell a true position from a false one
+# (see impossible_place). Distances to the coastline are to Natural Earth 1:50m (see Coast).
+INLAND_KM = 10.0             # (d) a release this far inside the coastline ...
+FAR_FROM_STATIONS_KM = 100.0 # ... and this far from every station that heard the animal, for a marine-only species
+DETECTION_INLAND_KM = 2.0    # (e) a flag-1 detection this far inside the coastline ...
+FAR_FROM_RELEASE_KM = 50.0   # ... and this far from the animal's release position, for a marine-only species
+TYPO_KM = 3.0            # (a) a release position this close to a station after a shift by whole degrees is a typing error
+TYPO_FAR_KM = 20.0       # ... when the position as served is further than this from every station that heard the animal
+TYPO_MAX_DEG = 10        # ... for shifts of 1 to this many degrees
+OFFSHORE_KM = 100.0      # (b) a release this far from the coastline and this far from every station that heard the animal
+RELEASE_INLAND_KM = 5.0  # (c) a release this far inside the coastline, unless the source shows inland water there:
+WET_STATION_KM = 1.0     #     a receiver station more than this far inside the coastline ...
+NEAR_STATION_KM = 5.0    #     ... within this distance of the release (any station of any project), or
+OWN_STATION_KM = 50.0    #     ... within this distance of the release among the stations that heard this animal,
+                         #     or a species that GBIF's profiles record from fresh or brackish water
+COAST_FILE = pathlib.Path(__file__).resolve().parent.parent / "data" / "borders.json"
+GBIF = "https://api.gbif.org/v1/"
+gbif_http = Http("imos_gbif", min_interval=0.3, timeout=60, retries=4)
 
 TS_RX = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,3}))?\d*Z$")
 
@@ -355,6 +419,130 @@ def km_between(lon1, lat1, lon2, lat2):
     a1, b1, a2, b2 = map(math.radians, (lon1, lat1, lon2, lat2))
     h = math.sin((b2 - b1) / 2) ** 2 + math.cos(b1) * math.cos(b2) * math.sin((a2 - a1) / 2) ** 2
     return 12742.0 * math.asin(min(1.0, math.sqrt(h)))
+
+
+class Coast:
+    """Natural Earth 1:50m coastline as this project ships it (data/borders.json, 'coast': closed rings, 0.01 degree).
+    Used only to screen positions (is a point well inland?), never to make or move one."""
+
+    def __init__(self, path=COAST_FILE):
+        d = json.loads(pathlib.Path(path).read_text())
+        self.rings = []
+        for l in d["coast"]:
+            x, y = l[0], l[1]
+            pts = [(x / 100, y / 100)]
+            for i in range(2, len(l), 2):
+                x += l[i]
+                y += l[i + 1]
+                pts.append((x / 100, y / 100))
+            if pts[0] != pts[-1]:
+                pts.append(pts[0])
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            self.rings.append((min(xs), max(xs), min(ys), max(ys), pts))
+
+    def on_land(self, lon, lat):
+        inside = False
+        for x0, x1, y0, y1, pts in self.rings:
+            if not (y0 <= lat <= y1 and lon <= x1 + 1):
+                continue
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                if (ay > lat) != (by > lat) and ax + (lat - ay) * (bx - ax) / (by - ay) > lon:
+                    inside = not inside
+        return inside
+
+    def km_to_coast(self, lon, lat):
+        k, best = math.cos(math.radians(lat)), float("inf")
+        for x0, x1, y0, y1, pts in self.rings:
+            if best < float("inf"):
+                dlon, dlat = best / (111.2 * max(k, 0.05)), best / 111.2
+                if x0 - lon > dlon or lon - x1 > dlon or y0 - lat > dlat or lat - y1 > dlat:
+                    continue
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                ax, ay, bx, by = (ax - lon) * k, ay - lat, (bx - lon) * k, by - lat
+                dx, dy = bx - ax, by - ay
+                L = dx * dx + dy * dy
+                t = 0.0 if L == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / L))
+                best = min(best, math.hypot(ax + t * dx, ay + t * dy) * 111.2)
+        return best
+
+    def inland_km(self, lon, lat):
+        """How far inside the coastline a point is (0 at sea)."""
+        return self.km_to_coast(lon, lat) if self.on_land(lon, lat) else 0.0
+
+
+_habitat = {}
+_habitat_lock = threading.Lock()
+
+
+def marine_only(sci, stats):
+    """True only when GBIF's species profiles record every species in this name as marine and explicitly NOT
+    freshwater (a profile with marine true and freshwater false, e.g. from WoRMS or the Catalogue of Life) and no
+    profile mentions fresh or brackish water. A name GBIF does not match exactly to a species (each part of a name
+    such as 'A b & A c'), or whose profiles do not say, gives False. Used only to screen, never copied into the file."""
+    if not sci:
+        return False
+    with _habitat_lock:
+        if sci in _habitat:
+            return _habitat[sci]
+    parts = [x.strip() for x in re.split(r"\s*&\s*|\s+and\s+", sci) if x.strip()]
+    res = bool(parts)
+    try:
+        for part in parts:
+            m = gbif_http.get(GBIF + "species/match", {"name": part, "strict": "true"})
+            if not (m.get("matchType") == "EXACT" and m.get("rank") == "SPECIES" and m.get("canonicalName") == part
+                    and m.get("usageKey")):
+                res = False
+                break
+            prof = gbif_http.get(GBIF + f"species/{m['usageKey']}/speciesProfiles", {"limit": 100}).get("results", [])
+            fresh = any(p.get("freshwater") is True or re.search(r"fresh|brackish|doce|salobr", p.get("habitat") or "", re.I)
+                        for p in prof)
+            said_marine_only = any(p.get("marine") is True and p.get("freshwater") is False for p in prof)
+            if fresh or not said_marine_only:
+                res = False
+                break
+    except HttpError as e:
+        stats["habitat_lookup_failed"] += 1
+        print(f"  habitat lookup failed for {sci}: {e}")
+        res = False
+    with _habitat_lock:
+        _habitat[sci] = res
+    return res
+
+
+_inland_sp = {}
+
+
+def inland_water_species(sci, stats):
+    """True only when GBIF matches every species in this name exactly and, for each, at least one of its species
+    profiles records fresh water (freshwater true) or names fresh or brackish water as a habitat. Positive evidence
+    that the species lives in inland water; anything else (no profile, a profile that does not say) gives False.
+    Used only to screen, never copied into the file."""
+    if not sci:
+        return False
+    with _habitat_lock:
+        if sci in _inland_sp:
+            return _inland_sp[sci]
+    parts = [x.strip() for x in re.split(r"\s*&\s*|\s+and\s+", sci) if x.strip()]
+    res = bool(parts)
+    try:
+        for part in parts:
+            m = gbif_http.get(GBIF + "species/match", {"name": part, "strict": "true"})
+            if not (m.get("matchType") == "EXACT" and m.get("rank") == "SPECIES" and m.get("canonicalName") == part
+                    and m.get("usageKey")):
+                res = False
+                break
+            prof = gbif_http.get(GBIF + f"species/{m['usageKey']}/speciesProfiles", {"limit": 100}).get("results", [])
+            if not any(p.get("freshwater") is True or re.search(r"fresh|brackish|doce|salobr", p.get("habitat") or "", re.I)
+                       for p in prof):
+                res = False
+                break
+    except HttpError as e:
+        stats["habitat_lookup_failed"] += 1
+        print(f"  habitat lookup failed for {sci}: {e}")
+        res = False
+    with _habitat_lock:
+        _inland_sp[sci] = res
+    return res
 
 
 def is_jump(a, b):
@@ -572,7 +760,12 @@ def satellite_tags(now, stats):
                 profile_names[d].append(nm.strip())
         print(f"  {layer}: {len(devs)} tags (CTD profiles; not used for positions)", flush=True)
 
-    last_heard = {d: max(v) * 1000 for d, v in all_times.items() if v}   # newest location of any kind, valid or not
+    # newest location of any kind (approved or not, on the animal or not), not in the future
+    last_heard = {}
+    for d, v in all_times.items():
+        past = [x for x in v if x * 1000 <= now]
+        if past:
+            last_heard[d] = max(past) * 1000
     all_times.clear()
     all_devs = set().union(*[set(v) for v in per_layer.values()])
     gaps = []
@@ -582,6 +775,11 @@ def satellite_tags(now, stats):
     stats["sat_ids_total"] = len(all_devs)
     stats["sat_dup_pairs"] = sorted(dup_of.items())
     all_devs -= set(dup_of)
+    copies = defaultdict(list)
+    for d, keep in dup_of.items():
+        while keep in dup_of:
+            keep = dup_of[keep]
+        copies[keep].append(d)
     stats["sat_tags_total"] = len(all_devs)
     stats["sat_in_several_layers"] = sum(1 for d in all_devs if sum(d in v for v in per_layer.values()) > 1)
 
@@ -630,8 +828,19 @@ def satellite_tags(now, stats):
             stats["sat_ambiguous_newest"] += 1
         if len(with_fix) > 1:
             stats["sat_chosen_among_layers"][layer] += 1
+        # A later location that is not used (outside the on-animal period, rejected by the speed filter, class Z, or
+        # an ambiguous time), including those published under an id that is a copy of this one: tHeardLater.
+        later = [last_heard[d] for d in [dev] + copies.get(dev, []) if d in last_heard]
+        heard_later = max(later) if later and max(later) > fix["t"] else None
+        if heard_later is not None:
+            stats["sat_heard_later"] += 1
+            stats["sat_heard_later_approved"] += any(c["raw"] and c["raw"]["t"] > fix["t"] for _, c in cands)
+        if chosen["kind"] == "qc":
+            w0 = qc_window[dev][0]
+            before = {b[0] // DAY_MS for b in dive_bins.get(dev, []) if b[1] <= w0}
+            stats["sat_qc_dives_before_window"] += len(before) >= MIN_DIVE_DAYS
         animals.append(animal(layer, dev, dev, fix, "argos", common=name, sex=given(m.get("sex")),
-                              lifeStage=given(m.get("age_class"))))
+                              lifeStage=given(m.get("age_class")), tHeardLater=heard_later))
         stats["sat_by_layer"][layer] += 1
         stats["sat_by_evidence"][chosen["kind"]] += 1
         if chosen["kind"] == "qc":
@@ -669,6 +878,7 @@ def satellite_tags(now, stats):
 def nt_turtles(now, stats):
     animals, programs = [], defaultdict(set)
     per_dev = defaultdict(list)       # device -> [(layer, method, meta, fix)]
+    newest_row = {}                   # device -> newest time of any row (used or not), not in the future
     specs = [
         ("aodn_nt_sattag_hawksbill_gps_location_data", "gps", "V_MASK", None),
         ("aodn_nt_sattag_hawksbill_location_data", "argos", "v_mask", "location_quality"),
@@ -683,6 +893,9 @@ def nt_turtles(now, stats):
             if not dev:
                 continue
             meta.setdefault(dev, p)
+            tr = parse_ms(p.get("timestamp"))
+            if tr is not None and tr <= now:
+                newest_row[dev] = max(newest_row.get(dev, tr), tr)
             vm = p.get(vcol)
             if vm is not None and vm > 0:
                 c["rejected by the speed filter"] += 1
@@ -719,22 +932,28 @@ def nt_turtles(now, stats):
             continue
         fix = dict(fx)
         fix["tFirst"] = min(c[3]["tFirst"] for c in cands)
+        hl = newest_row.get(dev)
+        hl = hl if hl is not None and hl > fix["t"] else None
+        stats["nt_heard_later"] += hl is not None
         animals.append(animal(layer, dev, dev, fix, method, common=name, sex=given(m.get("sex")),
-                              lifeStage=given(m.get("age_class"))))
+                              lifeStage=given(m.get("age_class")), tHeardLater=hl))
         stats["nt_by_layer"][layer] += 1
     return animals, programs
 
 
 # --- biologging (seabirds) ---------------------------------------------------------------------------
-def biologging(now, stats):
+def biologging(now, stats, coast):
     animals = []
     # penguins: Argos locations per PTT; the layer has no species column at all
     layer = "aatams_biologging_penguin_data"
-    fixes, c = defaultdict(list), Counter()
+    fixes, c, newest_row = defaultdict(list), Counter(), {}
     for f in read_all(layer):
         p = f["properties"]
         c["rows"] += 1
         t = parse_ms(p.get("observation_date"))
+        if p.get("pttid") and t is not None and t <= now:
+            k = str(p["pttid"])
+            newest_row[k] = max(newest_row.get(k, t), t)
         if not p.get("pttid") or not good_xy(p.get("longitude"), p.get("latitude")) or t is None or t > now:
             c["unusable"] += 1
             continue
@@ -745,7 +964,10 @@ def biologging(now, stats):
     for ptt in sorted(fixes):
         fx = reduce_fixes(fixes[ptt])
         if fx:
-            animals.append(animal(layer, ptt, ptt, fx, "argos", common="penguin"))
+            hl = newest_row.get(ptt)
+            hl = hl if hl is not None and hl > fx["t"] else None
+            stats["bio_heard_later"] += hl is not None
+            animals.append(animal(layer, ptt, ptt, fx, "argos", common="penguin", tHeardLater=hl))
     stats["bio"][layer] = dict(c, animals=len(fixes))
 
     # shearwaters and snow petrels: the layers do not say how positions were obtained
@@ -760,10 +982,13 @@ def biologging(now, stats):
         names = Counter(p["common_name"].strip() for p in rows if given(p.get("common_name")))
         if names:
             layer_common = names.most_common(1)[0][0]      # the layer's own name for its animals
+        newest_row = {}
         for p in rows:
             c["rows"] += 1
             aid = p.get("animal_id")
             t = parse_ms(p.get("timestamp"))
+            if aid and t is not None and t <= now:
+                newest_row[str(aid)] = max(newest_row.get(str(aid), t), t)
             if isinstance(p.get("longitude"), (int, float)) and 180 < p["longitude"] <= 360:
                 p["longitude"] -= 360                      # same meridian, written as a west longitude
                 c["longitudes above 180 rewritten as west longitudes"] += 1
@@ -792,8 +1017,17 @@ def biologging(now, stats):
             if not m.get("scientific_name") and not common:
                 continue
             named += 1
+            hl = newest_row.get(aid)
+            hl = hl if hl is not None and hl > fx["t"] else None
+            stats["bio_heard_later"] += hl is not None
+            per_day = Counter(t // DAY_MS for t, _, _, _ in fixes[aid])
+            c["positions"] += sum(per_day.values())
+            c["bird-days with positions"] += len(per_day)
+            c["animals inland"] += coast.inland_km(fx["lon"], fx["lat"]) > 0
+            if coast.inland_km(fx["lon"], fx["lat"]) > 0:
+                stats["bio_inland"].append((aid, round(coast.inland_km(fx["lon"], fx["lat"]), 1)))
             animals.append(animal(layer, aid, aid, fx, "unknown", sci=m.get("scientific_name"), common=common,
-                                  sex=given(m.get("sex")), lifeStage=given(m.get("age_class"))))
+                                  sex=given(m.get("sex")), lifeStage=given(m.get("age_class")), tHeardLater=hl))
         stats["bio"][layer] = dict(c, animals=named)
     return animals
 
@@ -829,9 +1063,14 @@ def acoustic_window(a_ms, b_ms, ids):
 def acoustic_old(now, stats, deadline, workers):
     """atf_acoustic_qc_detections_*: one animal per (tag_id, release_id); a dual-sensor tag sends two ids."""
     rows_by_animal = defaultdict(list)
+    stations = defaultdict(set)      # animal -> positions of every station that heard it (any flag; 4 decimals as served)
     for f in read_all(ACOUSTIC_MAP):
         p = f["properties"]
         rows_by_animal[(p["tag_id"], p["release_id"])].append(p)
+        g = (f.get("geometry") or {}).get("coordinates")
+        if isinstance(g, list) and len(g) >= 2 and good_xy(g[0], g[1]):
+            stations[(p["tag_id"], p["release_id"])].add((g[0], g[1]))
+    all_stations = set().union(*stations.values()) if stations else set()
     stats["ac_old_animals"] = len(rows_by_animal)
     stats["ac_old_map_rows"] = sum(len(v) for v in rows_by_animal.values())
     stats["ac_old_dual"] = sum(1 for v in rows_by_animal.values() if len({r["transmitter_id"] for r in v}) > 1)
@@ -923,6 +1162,11 @@ def acoustic_old(now, stats, deadline, workers):
             fixes.append((t, r["longitude"], r["latitude"], 0))
             who[(t, r["longitude"], r["latitude"])] = r["transmitter_id"]
         rel_served = parse_ms(rows[0].get("ReleaseDate"))
+        r0 = rows[0]
+        release = {"t": wall_clock_as_utc(rel_served) if rel_served is not None else None,
+                   "lon": r0.get("release_longitude"), "lat": r0.get("release_latitude")}
+        if not good_xy(release["lon"], release["lat"]):
+            release["lon"] = release["lat"] = None
         if rel_served is not None:
             # evidence for the time-zone reading: at what local hour were animals released under each reading?
             stats["ac_release_times"] += 1
@@ -930,6 +1174,12 @@ def acoustic_old(now, stats, deadline, workers):
             stats["ac_release_daytime_corrected"] += 6 <= local_hour(wall_clock_as_utc(rel_served)) < 19
         rec = None
         fx = reduce_fixes(fixes) if fixes else None
+        if fx and release["t"] is not None and fx["t"] < release["t"] - DAY_MS:
+            # The newest 'valid' detection is from before the animal was released, so it cannot be this animal
+            # (another tag with the same transmitter id, or a wrong release date): the source cannot say which.
+            stats["ac_old_valid_before_release"] += 1
+            stats["ac_old_valid_before_release_ids"].append(f"{v['transmitters'][0]} ({iso(fx['t'])[:10]} < {iso(release['t'])[:10]})")
+            continue
         if fx:
             day0 = v["last_true_end"] - DAY_MS
             stats["ac_old_in_map_day"][day0 <= fx["t"] < day0 + DAY_MS] += 1
@@ -949,24 +1199,25 @@ def acoustic_old(now, stats, deadline, workers):
                 stats["ac_old_no_valid_record"] += 1
                 stats["ac_old_no_valid_record_likely"] += v["likely_day"] is not None
                 continue
-            if wall_clock_as_utc(t) % DAY_MS < 1000:
-                # A local midnight: the owner gave a calendar day (Hobart time), which the database stored as the
-                # UTC instant 10 or 11 hours earlier. The record carries that calendar day at 00:00:00Z.
-                t = wall_clock_as_utc(t) - wall_clock_as_utc(t) % DAY_MS
-                stats["ac_release_local_midnight"] += 1
-            elif t % DAY_MS < 1000:
-                stats["ac_release_utc_midnight"] += 1
+            # t is the corrected instant (wall_clock_as_utc of the served value) and is kept as it is. Counted by
+            # what it is: 00:00 UTC (served as a Hobart midnight), a Hobart midnight (13:00 or 14:00 UTC; served
+            # at 13:00 Hobart time), or any other time.
+            if t % DAY_MS < 1000:
+                kind = "ac_release_utc_midnight"
+            elif wall_clock_as_utc(t) % DAY_MS < 1000:
+                kind = "ac_release_hobart_midnight"
             else:
-                stats["ac_release_with_time"] += 1
+                kind = "ac_release_with_time"
             rec = {"fix": {"lon": r["release_longitude"], "lat": r["release_latitude"], "t": t}, "method": "release",
-                   "individual": v["transmitters"][0]}
+                   "individual": v["transmitters"][0], "release_kind": kind}
             stats["ac_old_release_only"] += 1
+        rec.update(release=release, stations=sorted(stations.get(key, ())))
         rec.update(key=key, sci=sci, common=common, sex=sex, project=v["project"] or "unnamed project",
                    transmitters=v["transmitters"], first_true=v["first_true"], last_true_end=v["last_true_end"],
                    any_end=v["any_end"], flagged=flagged, confirmed=False, likely_day=v["likely_day"],
                    later=None, other_deployment=False)
         out[key] = rec
-    return out
+    return out, all_stations
 
 
 def acoustic_new(now, stats):
@@ -1010,11 +1261,66 @@ def acoustic_new(now, stats):
     return deps
 
 
-def acoustic(now, stats, deadline, workers):
+def impossible_place(r, coast, stats, wet):
+    """(rule, reason) when this record's position is false or cannot be told from a false one, else (None, None).
+    Each rule uses only the source's own values, the 1:50m coastline (Coast) and GBIF's species profiles:
+    (a) typo: the release position, moved by 1 to TYPO_MAX_DEG whole degrees in longitude or latitude alone, falls
+        within TYPO_KM of a station that heard the animal, while as served it is more than TYPO_FAR_KM from every
+        such station (a typing error in the release position);
+    (b) offshore: a release position more than OFFSHORE_KM from the coastline and more than OFFSHORE_KM from every
+        station that heard the animal (nothing in the source places the animal anywhere near it);
+    (c) release inland: a release position more than RELEASE_INLAND_KM inside the coastline, unless the source shows
+        inland water there (a receiver station of any project within NEAR_STATION_KM of it, or one of the stations
+        that heard this animal within OWN_STATION_KM of it, lies more than WET_STATION_KM inside the coastline) or
+        GBIF records the species from fresh or brackish water (see inland_water_species);
+    (d) far inland: a release position more than INLAND_KM inside the coastline and more than FAR_FROM_STATIONS_KM
+        from every station that heard the animal, for a species recorded as marine only (see marine_only);
+    (e) detection inland: a flag-1 detection more than DETECTION_INLAND_KM inside the coastline and more than
+        FAR_FROM_RELEASE_KM from the animal's release position, for a species recorded as marine only."""
+    lon, lat = r["fix"]["lon"], r["fix"]["lat"]
+    inland = coast.inland_km(lon, lat)
+    if r["method"] == "release":
+        dists = [km_between(lon, lat, a, b) for a, b in r["stations"]]
+        if dists and min(dists) > TYPO_FAR_KM:
+            for a, b in r["stations"]:
+                for k in range(1, TYPO_MAX_DEG + 1):
+                    for dx, dy in ((k, 0), (-k, 0), (0, k), (0, -k)):
+                        if abs(lat + dy) <= 90 and km_between(lon + dx, lat + dy, a, b) <= TYPO_KM:
+                            return "typo", (f"release position {dx:+d} deg lon {dy:+d} deg lat from station {a}, {b} "
+                                            "that heard it")
+        far = not dists or min(dists) > FAR_FROM_STATIONS_KM
+        if inland == 0:
+            sea = coast.km_to_coast(lon, lat)
+            if sea > OFFSHORE_KM and (not dists or min(dists) > OFFSHORE_KM):
+                near = f"{min(dists):.0f} km" if dists else "no station"
+                return "offshore", f"release position {sea:.0f} km from the coastline, nearest station that heard it {near}"
+            return None, None
+        if inland > INLAND_KM and far and marine_only(r["sci"], stats):
+            return "far_inland", f"release position {inland:.0f} km inland, far from every station that heard it, marine-only species"
+        if inland > RELEASE_INLAND_KM:
+            water = (any(km_between(lon, lat, a, b) <= NEAR_STATION_KM for a, b in wet)
+                     or any(km_between(lon, lat, a, b) <= OWN_STATION_KM and coast.inland_km(a, b) > WET_STATION_KM
+                            for a, b in r["stations"]))
+            if not water and not inland_water_species(r["sci"], stats):
+                return "release_inland", f"release position {inland:.1f} km inland, no inland water shown"
+        return None, None
+    rel = r["release"]
+    far = rel["lon"] is None or km_between(lon, lat, rel["lon"], rel["lat"]) > FAR_FROM_RELEASE_KM
+    if far and inland > DETECTION_INLAND_KM and marine_only(r["sci"], stats):
+        d = "no release position" if rel["lon"] is None else f"{km_between(lon, lat, rel['lon'], rel['lat']):.0f} km from its release"
+        return "detection_inland", f"flag-1 detection {inland:.1f} km inland, {d}, marine-only species"
+    return None, None
+
+
+def acoustic(now, stats, deadline, workers, coast):
     """Animals are placed from the quality-controlled layers (1) only. Layer (2) has no quality flags and lists
     detections that (1) rejects, so it is used for three things and never for a position: to confirm the time of
     the detection shown, to say that an animal was heard again later (tHeardLater), and to count what is missing."""
-    old = acoustic_old(now, stats, deadline, workers)
+    old, all_stations = acoustic_old(now, stats, deadline, workers)
+    # receiver stations of any project that lie inside the 1:50m coastline: water that this coastline does not draw
+    wet = [s for s in sorted(all_stations) if coast.inland_km(*s) > WET_STATION_KM]
+    stats["ac_stations_total"] = len(all_stations)
+    stats["ac_stations_inland"] = len(wet)
     new = acoustic_new(now, stats)
     by_tr = defaultdict(list)
     for key, rec in old.items():
@@ -1025,8 +1331,6 @@ def acoustic(now, stats, deadline, workers):
     def later(d, key, verdict):
         """Layer (2) lists a detection of this deployment after the record shown from (1)."""
         stats["ac_later"][verdict] += 1
-        if verdict == "rated invalid in (1)":
-            return                                   # a detection (1) rejects is not news of the animal
         r = old[key]
         if r["later"] is None or d["end"] > r["later"][0]:
             r["later"] = (d["end"], verdict)
@@ -1119,9 +1423,40 @@ def acoustic(now, stats, deadline, workers):
     shared |= {key for key, r in old.items() if r["other_deployment"]}
     stats["ac_double_attributed"] = len(shared)
 
+    # Places where the animal cannot be (see impossible_place): left out, with the reason.
+    impossible = {}
+    for key, r in old.items():
+        if key not in shared:
+            rule, why = impossible_place(r, coast, stats, wet)
+            if rule:
+                impossible[key] = why
+                stats["ac_impossible"][rule] += 1
+                stats["ac_impossible_ids"][rule].append((r["project"], r["fix"]["lon"], r["fix"]["lat"], r["individual"],
+                                                         r["sci"] or r["common"] or "no name", why))
+    # One tag released twice in the source's records (same tag_id, release times within a day and positions within
+    # 10 km) is one animal: the record placed by a detection is kept, else the newer one.
+    by_tag = defaultdict(list)
+    for key, r in old.items():
+        if key not in shared and key not in impossible:
+            by_tag[key[0]].append(key)
+    same_animal = set()
+    for tag, keys in by_tag.items():
+        for i, a in enumerate(keys):
+            for b in keys[i + 1:]:
+                ra, rb = old[a]["release"], old[b]["release"]
+                if (ra["t"] is not None and rb["t"] is not None and abs(ra["t"] - rb["t"]) <= DAY_MS
+                        and ra["lon"] is not None and rb["lon"] is not None
+                        and km_between(ra["lon"], ra["lat"], rb["lon"], rb["lat"]) <= 10):
+                    rank = lambda k: (old[k]["method"] == "acoustic", old[k]["fix"]["t"], str(k))
+                    drop = min(a, b, key=rank)
+                    same_animal.add(drop)
+                    stats["ac_same_animal_twice_ids"].append(
+                        f"{old[drop]['individual']}: release_id {drop[1]} dropped, release_id {max(a, b, key=rank)[1]} kept")
+    stats["ac_same_animal_twice"] = len(same_animal)
+
     animals, projects, placed = [], {}, set()
     for key, r in sorted(old.items(), key=lambda kv: str(kv[0])):
-        if key in shared:
+        if key in shared or key in impossible or key in same_animal:
             continue
         ds = "atf_acoustic_qc_detections/" + slug(r["project"])
         projects.setdefault(ds, r["project"])
@@ -1132,13 +1467,21 @@ def acoustic(now, stats, deadline, workers):
         cands = [(r["likely_day"], "rated likely valid in (1)")] if r["likely_day"] is not None else []
         if r["later"] is not None:
             cands.append(r["later"])
+        # any later detection that (1) holds at a lower rating: the exact time when it was read, else its day
+        cands += [(t, "rated likely valid in (1)" if q == LIKELY_QC else "rated invalid in (1)")
+                  for t, q in r["flagged"].items()]
+        if r["any_end"] - DAY_MS > fix["t"]:
+            cands.append((r["any_end"] - DAY_MS, "a later day in (1), any rating"))
         cands = [c for c in cands if fix["t"] < c[0] <= now]
         heard_later = max(cands)[0] if cands else None
         if heard_later is not None:
             stats["ac_heard_later"] += 1
             stats["ac_heard_later_years"][iso(heard_later)[:4]] += 1
-            if any(v == "rated likely valid in (1)" for t, v in cands if t == heard_later):
+            vs = {v for t, v in cands if t == heard_later}
+            if "rated likely valid in (1)" in vs:
                 stats["ac_heard_later_likely"] += 1          # (1) holds it, rated 'likely valid'
+            elif vs & {"rated invalid in (1)", "a later day in (1), any rating"}:
+                stats["ac_heard_later_invalid"] += 1         # (1) holds it, rated invalid or likely invalid
             else:
                 stats["ac_heard_later_new_layer_only"] += 1  # only layer (2) lists it
         # Times from (1) carry the time-zone correction. Only a time that layer (2) repeats to the second is given
@@ -1156,6 +1499,7 @@ def acoustic(now, stats, deadline, workers):
                 stats["ac_old_dst_gap_hour"] += 1
         else:
             stats["ac_release_after_likely"] += r["likely_day"] is not None
+            stats[r["release_kind"]] += 1          # counted for the records emitted
 
     # what layer (2) lists that is not on the globe
     for d in usable:
@@ -1172,6 +1516,62 @@ def acoustic(now, stats, deadline, workers):
 
 
 # --- main -----------------------------------------------------------------------------------------------
+MAX_KMH = 100.0  # no tracked animal in these layers moves faster than this between two fixes
+
+# Release positions an independent check found to be typing errors that no rule above catches.
+# Each was compared by hand with the live data layer; the reason is printed in the notes.
+SOURCE_TYPOS = {
+    "imos:atf_acoustic_qc_detections/nsw-dpi-coastal-and-estuarine-fish-tracking-ceft:A69-9001-32441-107799816-130776214":
+        "an Australian bass whose release latitude, -34.3846, repeats the decimals of its longitude 150.3846 and puts it "
+        "about 46 km inland on the Southern Highlands; a bass of the same project released the same day at the same "
+        "longitude has latitude -34.8254",
+    "imos:atf_acoustic_qc_detections/frdc-wa-commercial-sharks:A69-9001-30929-129583805-130578030":
+        "a whiskery shark whose release position, 119.01, -35.5661, lies about 85 km offshore over the abyssal slope, "
+        "where the species does not live; one degree further north lies on the shelf",
+}
+
+
+def final_screen(animals):
+    """Last checks after every rule above: speed between the last two fixes, and known release typos."""
+    dropped_speed, dropped_typo, trimmed = [], [], 0
+    kept = []
+
+    def kmh(p, q):
+        h = abs(q[2] - p[2]) / 3.6e6
+        return km_between(p[0], p[1], q[0], q[1]) / h if h > 0 else float("inf")
+
+    for a in animals:
+        if a["id"] in SOURCE_TYPOS:
+            dropped_typo.append(a["id"])
+            continue
+        tr = a.get("track")
+        if tr and len(tr) >= 2:
+            pts = list(tr)
+            i = 1
+            while i < len(pts) - 1:
+                if kmh(pts[i - 1], pts[i]) > MAX_KMH and kmh(pts[i], pts[i + 1]) > MAX_KMH:
+                    del pts[i]
+                    trimmed += 1
+                else:
+                    i += 1
+            a["track"] = pts
+            if len(pts) >= 2 and kmh(pts[-2], pts[-1]) > MAX_KMH:
+                dropped_speed.append(f"{a['id']} ({a.get('sci')})")
+                continue
+        kept.append(a)
+    note = (
+        f"FINAL SCREEN: {len(dropped_speed)} animals are left out because their newest fix lies further from the fix "
+        f"before it than {MAX_KMH:.0f} km/h allows, so the source's own track contradicts it (for example light-level "
+        "positions of snow petrels, which swing hundreds of kilometres between fixes a few hours apart): "
+        f"{', '.join(dropped_speed) or 'none'}. {trimmed} track points that needed more than {MAX_KMH:.0f} km/h both to "
+        "reach and to leave were removed from published tracks. "
+        f"{len(dropped_typo)} acoustic animals are left out because an independent check against the live data layer "
+        "found their release position to be a typing error that the rules above do not catch: "
+        + "; ".join(f"{i}: {SOURCE_TYPOS[i]}" for i in dropped_typo) + "."
+    )
+    return kept, note
+
+
 def main():
     global MAX_AGE_H
     ap = argparse.ArgumentParser()
@@ -1188,10 +1588,13 @@ def main():
     for k in ("sat_layer", "sat_summary", "nt_layer", "bio", "bio_nominal"):
         stats[k] = {}
     for k in ("sat_by_layer", "sat_by_evidence", "sat_chosen_among_layers", "sat_not_animal_names", "nt_by_layer",
-              "ac_old_in_map_day", "ac_old_emitted", "ac_new_unplaced_years", "ac_heard_later_years", "ac_later"):
+              "ac_old_in_map_day", "ac_old_emitted", "ac_new_unplaced_years", "ac_heard_later_years", "ac_later",
+              "ac_impossible"):
         stats[k] = Counter()
-    for k in ("sat_unnamed_ids", "sat_no_evidence_ids", "sat_none_in_window_ids", "sat_cut_days"):
+    for k in ("sat_unnamed_ids", "sat_no_evidence_ids", "sat_none_in_window_ids", "sat_cut_days",
+              "ac_same_animal_twice_ids", "ac_old_valid_before_release_ids", "bio_inland"):
         stats[k] = []
+    stats["ac_impossible_ids"] = defaultdict(list)
 
     print("capabilities ...", flush=True)
     caps, fees, access = wfs_capabilities()
@@ -1200,9 +1603,10 @@ def main():
     print("NT turtles ...", flush=True)
     nt, nt_programs = nt_turtles(now, stats)
     print("biologging ...", flush=True)
-    birds = biologging(now, stats)
+    coast = Coast()
+    birds = biologging(now, stats, coast)
     print("acoustic tags ...", flush=True)
-    ac, ac_projects = acoustic(now, stats, deadline, workers)
+    ac, ac_projects = acoustic(now, stats, deadline, workers, coast)
     animals = sat + nt + birds + ac
 
     # datasets: one per layer (satellite, seabirds), one per tagging project (acoustic)
@@ -1259,6 +1663,7 @@ def main():
     if dup:
         raise SystemExit(f"duplicate ids, e.g. {dup[:5]}")
 
+    save_fetch_index()    # every request of the run is made by now
     # fetchedAt: when the OLDEST response this run used was fetched (a run from the cache is as old as its cache)
     oldest, newest = _used["oldest"] or started, _used["newest"] or started
     fetched_at = datetime.fromtimestamp(int(oldest), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1286,13 +1691,25 @@ def main():
     ac_shown = S["ac_old_emitted"]
     not_read = S["ac_old_window_empty"] + S["ac_old_valid_not_found"] + S["ac_old_unsafe_id"] + S["ac_old_no_dates"]
     unconfirmed = ac_shown["acoustic"] - S["ac_old_emitted_confirmed"]
+    rule_names = {"typo": "a", "offshore": "b", "release_inland": "c", "far_inland": "d", "detection_inland": "e"}
+    groups = defaultdict(list)
+    for rule, lst in S["ac_impossible_ids"].items():
+        for proj, lon, lat, ind, sp, why in lst:
+            groups[(rule_names[rule], proj, lon, lat)].append((ind, sp, why))
+    impossible_list = "; ".join(
+        f"rule ({rn}), {proj}, {lon}, {lat}: "
+        + (f"1 {v[0][1]}" if len(v) == 1 else f"{len(v)} animals, "
+           + (f"all {v[0][1]}" if len({x[1] for x in v}) == 1 else "species " + ", ".join(sorted({x[1] for x in v}))))
+        + f" ({v[0][2]}): " + ", ".join(sorted(x[0] for x in v))
+        for (rn, proj, lon, lat), v in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3]))) or "none"
     quote = lambda v: f"'{v}'" if v else "left empty"
     licence_terms = f"WFS Fees {quote(fees)}, AccessConstraints {quote(access)}"
     if wms_terms:
         licence_terms += "; WMS " + "; ".join(f"Fees {quote(f)}, AccessConstraints {quote(a)}" for f, a in wms_terms)
     notes = (
         f"Source: WFS layers of the AODN GeoServer (geoserver-123.aodn.org.au, workspace imos). The responses used were "
-        f"fetched between {fetched_at} and {fetched_to}. "
+        f"fetched between {fetched_at} and {fetched_to} (fetchedAt is the earliest of these; the times are recorded when "
+        "each response arrives, in an index kept with the response cache). "
         f"{len(animals)} animals: {len(sat)} satellite-tagged seals and turtles, {len(nt)} Northern Territory turtles, "
         f"{n_birds} seabirds and {len(ac)} acoustically tagged animals. "
         "SATELLITE TAGS: the layers aatams_sattag_dm_location_data, _qc_dm_location_data and _qc_nrt_location_data hold "
@@ -1304,12 +1721,18 @@ def main():
         "passed it (v_mask = 0) and it is not Argos class Z. "
         "ON-ANIMAL SCREEN: these layers also hold transmissions sent before a tag was deployed (bench tests in Scotland and "
         "Adelaide) and after it was recovered or shed (for example from Adelaide and Sydney suburbs, Reunion and, in one "
-        "case, France), and the speed filter approves them. A location is therefore used only where the source itself shows the tag was on "
-        "its animal. (a) Tags with a quality-control window of the data owner (timestamp_qc_start to timestamp_qc_end, given "
+        "case, France), and the speed filter approves them. A location is therefore used only inside a period for which the source "
+        "itself gives evidence that the tag was on its animal. (a) Tags with a quality-control window of the data owner (timestamp_qc_start to timestamp_qc_end, given "
         "per tag by the qc_dm and qc_nrt summary layers; the delayed-mode window is used when a tag has both): only "
-        f"locations inside that window, {S['sat_by_evidence']['qc']} animals. The layers do not document these two columns; "
-        "they are read here as the period the owner's quality control accepts, which fits the tags' own records (only "
-        f"{S['sat_qc_dives_after_window']} of these tags recorded dives on two or more days after the window's end). (b) Tags without such a window (the older dm "
+        f"locations inside that window, {S['sat_by_evidence']['qc']} animals. The layers do not document these two columns. "
+        "They mark the period the owner's quality control covers, which is NOT the same as the period the tag was on its "
+        "animal: the window can end when a sensor stops or when the data were processed while the tag still sends positions "
+        "from the sea (the delayed-mode and near-real-time windows of one tag often differ), and 'dives' are recorded "
+        f"outside it ({S['sat_qc_dives_after_window']} of these tags recorded 'dives' on two or more days "
+        f"after the window's end, {S['sat_qc_dives_before_window']} on two or more days before its start, which may be the "
+        "animal diving or tests of the tag; the source does not say which. Where it was the animal, tFirst and n, which "
+        "count only the window, understate the record). The window is used because it is the only on-animal "
+        "evidence these layers give per tag, and a position inside it is one the owner's quality control covers. (b) Tags without such a window (the older dm "
         "layers give none): only locations inside the period in which the tag's own 4- or 6-hourly summary records "
         "(aatams_sattag_*_summary_data) contain dives, from the start of the first to the end of the last such period. "
         f"Before that the series is cut wherever two consecutive approved locations are more than {JUMP_KM:.0f} km apart at "
@@ -1324,17 +1747,22 @@ def main():
         f"the position. For {S['sat_cut']} animals the newest approved location of the whole record lies after that period "
         f"and is NOT shown (median {S['sat_cut_median_days']} days later; more than a week later for {S['sat_cut_over_week']}; "
         f"more than 100 km from the position shown for {S['sat_cut_over_100km']}, more than 1,000 km for "
-        f"{S['sat_cut_over_1000km']}, north of the equator for {S['sat_cut_north']}). Some of those later locations were "
-        "probably still on the animal (a tag can keep sending positions after its dive records or the owner's quality "
-        "control end), so for such animals the position shown is older than the newest one the server holds; it is the "
-        "newest one the source vouches for. "
+        f"{S['sat_cut_over_1000km']}, north of the equator for {S['sat_cut_north']}). Many of those later locations were "
+        "probably still on the animal (some continue at sea for weeks and thousands of km), but the source does not say "
+        "which, so the older position inside the period is shown. LATER RECORDS: every satellite record for which the "
+        "layers hold any later location of the same tag (approved or rejected by the speed filter, class Z, an ambiguous "
+        "time, outside the period above, or under an id that is a copy of it) carries the field tHeardLater, the time of "
+        f"the newest such location: {S['sat_heard_later']} of {len(sat)} satellite records ({S['sat_heard_later_approved']} "
+        "of them have a later location that the speed filter approved). So the position shown is NOT the last place the "
+        "tag was located. "
         f"Left out by this screen: {S['sat_no_evidence']} named tags that have approved locations but neither a QC window "
         "nor dive records on two days (tags never deployed, tags whose summaries hold no dives, tags with no summary rows)"
         + (f", and {S['sat_none_in_window']} tags with no approved location inside their period" if S["sat_none_in_window"] else "")
         + ". "
         "What the screen cannot detect: the dm layers do not flag deployment start or end, so a tag that recorded 'dives' "
         "on two days after recovery, or in tests close in time and place to its deployment, would pass (the test fixes "
-        "would then count into tFirst and n), and a QC window is only as good as the owner's judgement. The Northern Territory turtle layers and the seabird layers were not screened this way. "
+        "would then count into tFirst and n), and a QC window is only as good as the owner's judgement. The Northern "
+        "Territory turtle layers and the seabird layers were not screened this way. "
         f"Not used as fixes at all: {sat_rej} locations the speed filter rejected (v_mask > 0), {sat_unev} it did not "
         f"evaluate (v_mask -1 or empty), {sat_z} of class Z and {sat_bad} without a tag id, usable coordinates or time. "
         f"The position shown is a median {S['sat_gap_median_h']} hours before the tag's last location of any kind, and more "
@@ -1356,6 +1784,8 @@ def main():
         f"*_summary_data layers ({summ_rows} rows) were read only for the QC windows and for which periods contain dives. "
         "NT TURTLES: hawksbill tags have a Fastloc GPS layer and an Argos layer; the newer approved fix of the two is shown "
         "and the method says which (v_mask = 0, not class Z, not marked DELETED). "
+        f"{S['nt_heard_later']} of the {len(nt)} turtles have later location rows that are not used (not approved by the "
+        "speed filter, class Z, marked DELETED or without usable values) and carry tHeardLater. "
         f"SEABIRDS: {bio.get('aatams_biologging_penguin_data', {}).get('animals', 0)} penguins (Argos; the layer has no species "
         "column at all, so only the layer's own word 'penguin' is given), "
         f"{bio.get('aatams_biologging_shearwater_data', {}).get('animals', 0)} short-tailed shearwaters and "
@@ -1369,7 +1799,19 @@ def main():
         f"{bio.get('aatams_biologging_shearwater_data', {}).get('nominal colony position', 0)} records sit on one identical round "
         f"position (lon, lat) {', '.join(str(x) for x in S['bio_nominal'].get('aatams_biologging_shearwater_data', []))} at the start and end of trips; that is a nominal "
         "colony position, not a tag position, and was skipped (the layer does not flag these records; this is a reading "
-        "of the data). "
+        "of the data). The shearwater and snow petrel layers give about two positions per bird per day "
+        f"({bio.get('aatams_biologging_shearwater_data', {}).get('positions', 0)} shearwater positions on "
+        f"{bio.get('aatams_biologging_shearwater_data', {}).get('bird-days with positions', 0)} bird-days, "
+        f"{bio.get('aatams_biologging_snowpetrel_data', {}).get('positions', 0)} snow petrel positions on "
+        f"{bio.get('aatams_biologging_snowpetrel_data', {}).get('bird-days with positions', 0)} bird-days), which is how "
+        "light-level geolocators report, and OBIS labels its copy of the shearwater data 'geolocator'; the layers themselves "
+        "do not say, so the method stays 'unknown'. Their coordinates carry 8 to 13 decimals as served; the decimals are the "
+        "source's and are not a measure of accuracy (the layers give none). "
+        f"{len(S['bio_inland'])} shearwater positions shown lie on land "
+        f"({'; '.join(f'{a}, {k} km inside the Natural Earth 1:50m coastline' for a, k in S['bio_inland'])}); "
+        "they are kept because a flying seabird can be over land and the layers give no accuracy to test them against. "
+        f"{S['bio_heard_later']} seabird records carry tHeardLater (a later row that is not used: the nominal colony "
+        "position, class Z or an ambiguous time). "
         "ACOUSTIC TAGS (the position is the receiver station that heard the tag). "
         f"(1) Layers atf_acoustic_qc_detections_map and _data, detections 2007-2017: {S['ac_old_animals']} tagged animals "
         f"({S['ac_old_dual']} carry a dual-sensor tag with two transmitter ids and are counted once, under the id heard last). "
@@ -1381,11 +1823,56 @@ def main():
         f"receiver's full coordinates and the time; n is the number of flag-1 detections. {ac_shown['acoustic']} animals are "
         f"placed this way. {ac_shown['release']} animals without any flag-1 detection are shown at their release position on "
         "their release date instead (method 'release'; only when ReleaseDate_QC and ReleaseLocation_QC are both 1); "
-        f"{S['ac_release_after_likely']} of them have later detections flagged 'likely valid' that are not used. "
-        f"Not placed: {S['ac_old_no_valid_record']} with no flag-1 detection and no valid release record and {not_read} whose "
-        "newest valid detection could not be determined"
-        + (f" ({skipped} day requests were skipped for the time budget and {failed} failed; re-running the fetcher continues)" if skipped or failed else "")
-        + ". TIME CORRECTION (times from these two layers are NOT copied as served): the layers serve every timestamp 10 or 11 "
+        f"{S['ac_release_after_likely']} of them have later detections flagged 'likely valid' that are not used. Release "
+        "positions are as the tagging team typed them: ReleaseLocation_QC 1 does not exclude typing errors, so they are "
+        "screened as described next. "
+        f"Not placed: {S['ac_old_no_valid_record']} with no flag-1 detection and no valid release record; "
+        f"{S['ac_old_valid_before_release']} whose newest flag-1 detection is more than a day BEFORE the release date of the "
+        "deployment it is attributed to, so it cannot be that animal (another tag with the same transmitter id, or a wrong "
+        f"release date; the source cannot say which): {', '.join(sorted(S['ac_old_valid_before_release_ids']))}; "
+        f"{sum(S['ac_impossible'].values())} whose position is false or cannot be told from a false one "
+        f"({sum(v for k, v in S['ac_impossible'].items() if k != 'detection_inland')} release positions, "
+        f"{S['ac_impossible']['detection_inland']} flag-1 detections), found by five rules that use the source's own values, "
+        "the Natural Earth 1:50m coastline (the one this globe draws; it does not draw small estuaries, so a point in one "
+        "can lie several km 'inland' of it) and GBIF's species profiles (WoRMS, Catalogue of Life) as habitat evidence. "
+        f"(a) Typing error: a release position that, moved by 1 to {TYPO_MAX_DEG} whole degrees in longitude or in latitude "
+        f"alone, falls within {TYPO_KM:.0f} km of a station that heard the animal, while as served it is more than "
+        f"{TYPO_FAR_KM:.0f} km from every such station: {S['ac_impossible']['typo']}. "
+        f"(b) Far out at sea: a release position more than {OFFSHORE_KM:.0f} km from the coastline and more than "
+        f"{OFFSHORE_KM:.0f} km from every station that heard the animal, whatever the species: "
+        f"{S['ac_impossible']['offshore']} (a position 10 degrees of longitude from where the project works, for "
+        "example, is not caught by rule (a) when no station lies at the shifted point; this rule also leaves out any "
+        "true release far offshore, because the source gives nothing to tell it from a typing error). "
+        f"(c) Inland release: a release position more than {RELEASE_INLAND_KM:.0f} km inside the coastline, unless the "
+        f"source shows water there (a receiver station of any project within {NEAR_STATION_KM:.0f} km of it, or a station "
+        f"that heard this animal within {OWN_STATION_KM:.0f} km of it, lies more than {WET_STATION_KM:.0f} km inside the "
+        f"coastline; {S['ac_stations_inland']} of the {S['ac_stations_total']} stations do) or GBIF records the species "
+        f"from fresh or brackish water: {S['ac_impossible']['release_inland']}. A release is an event at the water, so such a "
+        "position is either a typing error or in water that the coastline does not draw, and the source cannot say which; "
+        "some of these may be true releases into such water, but none is shown. "
+        f"(d) Far inland: a release position more than {INLAND_KM:.0f} km inside the coastline and more than "
+        f"{FAR_FROM_STATIONS_KM:.0f} km from every station that heard the animal, for a species recorded as marine only "
+        f"(see below): {S['ac_impossible']['far_inland']}. "
+        f"(e) Inland detection far from release: a flag-1 detection more than {DETECTION_INLAND_KM:.0f} km inside the "
+        f"coastline and more than {FAR_FROM_RELEASE_KM:.0f} km from the animal's release position, for a species recorded "
+        f"as marine only: {S['ac_impossible']['detection_inland']}. Such a detection can be another animal: a tag of another "
+        "project with the same transmitter code heard in that project's estuary array (the eastern blue gropers of the "
+        "Bronte-Coogee project in Sydney left out by this rule were last heard, flag 1, in the Shoalhaven River and Clyde "
+        "River installations, more than 100 km south of their release, where almost all rows of the map layer belong to "
+        "tags of another project, NSW DPI CEFT, and where tags of a Coral Sea nautilus project are also listed), and "
+        "Detection_QC 1 does not exclude this. It can also be a true "
+        "visit to an estuary (yellowfin bream and yellowtail kingfish are among those left out); the source cannot say which, "
+        "so none is shown. 'Marine only' means that GBIF's species profiles record the species as marine and not "
+        "freshwater, with no profile mentioning fresh or brackish water; a species not so recorded (for example saltwater "
+        "crocodiles, or snapper, which has no profile) is not screened by rules (d) and (e). "
+        f"Left out by these rules (project, position, animals): {impossible_list}. "
+        f"{S['ac_same_animal_twice']} tag has two release records within a day and 10 km of each other, which are taken to "
+        f"be one animal; only the record placed by a detection (else the newer one) is kept "
+        f"({'; '.join(S['ac_same_animal_twice_ids'])}). "
+        + (f"Also not placed: {not_read} whose newest valid detection could not be determined"
+           + (f" ({skipped} day requests were skipped for the time budget and {failed} failed; re-running the fetcher continues)" if skipped or failed else "")
+           + ". " if not_read else "")
+        + "TIME CORRECTION (times from these two layers are NOT copied as served): the layers serve every timestamp 10 or 11 "
         "hours too early, as if UTC clock readings stored without a zone were read by the server as Hobart local time. "
         f"Evidence: in {S['ac_same_last_detection']} cases where layer (2) gives the last detection of the same tag, the served "
         "time is behind it by exactly the Hobart UTC offset of that date, to the second; and release times read as served fall "
@@ -1395,9 +1882,13 @@ def main():
         f"repeats to the second are given as exact times. The other {unconfirmed} detection times rest on the same rule "
         "without a second layer to confirm them and are marked as good to the day only (tPrecision 'date')"
         + (f" (number of them in the hour after daylight saving starts, where the rule can be one hour late: {S['ac_old_dst_gap_hour']})" if S["ac_old_dst_gap_hour"] else "")
-        + f". All release records are marked the same way: {S['ac_release_local_midnight']} are served as a Hobart-local "
-        "midnight, which is the owner's calendar day, and carry that day at 00:00:00Z; "
-        f"{S['ac_release_utc_midnight'] + S['ac_release_with_time']} carry the corrected instant. "
+        + f". All release records are marked the same way (tPrecision 'date') and carry the corrected instant, never "
+        f"a day chosen by this build: {S['ac_release_utc_midnight']} are served at a Hobart midnight (13:00 or 14:00 UTC), "
+        "so the corrected instant is 00:00 UTC of the stored day; "
+        f"{S['ac_release_hobart_midnight']} are served at 13:00 or 14:00 Hobart time (02:00 or 04:00 UTC), so the "
+        "corrected instant is 13:00 or 14:00 UTC, which is a Hobart midnight: if the tagging team meant that Hobart "
+        "calendar day, it is one day after the UTC date shown, and the source does not say which was meant; "
+        f"{S['ac_release_with_time']} carry other times. "
         f"(2) Layer animal_tracking_acoustic_qc_detection_map, 2007-2025: {S['ac_new_rows']} rows for {S['ac_new_deployments']} "
         "tag deployments (rows with the same tag and release ids are one animal). A row gives a first and a last detection "
         "time and the set of stations (rounded by the source to 0.01 degree, about 1 km) where the deployment is listed, "
@@ -1414,14 +1905,14 @@ def main():
         "path names no host, and the AODN file server is outside the network this build could reach, so these files were "
         "not read. If they hold the individual detections with quality flags, reading them would place the deployments "
         "listed above. "
-        f"HEARD AGAIN LATER: for {S['ac_heard_later']} animals shown from (1) a later detection exists that is not used for "
-        f"the position. For {S['ac_heard_later_likely']} of them the latest such detection is one that (1) holds but rates "
-        f"only 'likely valid'; for {S['ac_heard_later_new_layer_only']} it is listed by layer (2) alone (after the period (1) "
-        "covers, or absent from (1)), at a station layer (2) does not name and without a quality flag, so it may be a "
-        "false detection. Each such record carries the field tHeardLater (epoch ms: the exact time when layer (2) gives "
-        "it, else 00:00 UTC of the day of the 'likely valid' detection). The position of such a record is the newest "
-        "quality-approved one this server can place, NOT the last time the animal was heard (by year of the later "
-        f"detection: {later_years}). "
+        f"HEARD AGAIN LATER: for {S['ac_heard_later']} acoustic records a later detection of the same tag deployment exists "
+        f"that is not used for the position. For {S['ac_heard_later_likely']} of them the latest such detection is one that "
+        f"(1) holds but rates only 'likely valid'; for {S['ac_heard_later_invalid']} one that (1) rates likely invalid or "
+        f"invalid; for {S['ac_heard_later_new_layer_only']} it is listed by layer (2) alone (after the period (1) covers, or "
+        "absent from (1)), at a station layer (2) does not name and without a quality flag, so it may be a false detection. "
+        "Each such record carries the field tHeardLater (epoch ms: the exact time where a layer gives it, else 00:00 UTC "
+        "of the day of that detection). The position of such a record is the newest quality-approved one this server can "
+        f"place, NOT the last time the animal was heard (by year of the later detection: {later_years}). "
         + (f"{later_not_looked} later detections could not be compared with (1). " if later_not_looked else "")
         + f"{S['ac_double_attributed']} animals are left out because their newest detection is attributed to two different tags "
         "or tag deployments that carry the same transmitter id, so the source cannot say which animal was heard. "
@@ -1435,6 +1926,8 @@ def main():
         "title, which is the layer name (the server gives no other title); for acoustic tags, the tagging project name "
         "exactly as the layer gives it."
     )
+    animals, final_note = final_screen(animals)
+    notes += " " + final_note
     payload = {
         "source": "imos", "sourceName": "IMOS Animal Tracking (AODN)", "kind": "telemetry", "homepage": HOMEPAGE,
         "fetchedAt": fetched_at,
@@ -1443,8 +1936,12 @@ def main():
         "notes": notes, "datasets": datasets, "animals": animals,
     }
     write_source(payload)
-    hidden = ("sat_unnamed_ids", "sat_no_evidence_ids", "sat_none_in_window_ids")
-    printable = {k: (dict(v) if isinstance(v, Counter) else v) for k, v in stats.items() if k not in hidden}
+    hidden = ("sat_unnamed_ids", "sat_no_evidence_ids", "sat_none_in_window_ids",
+              "ac_same_animal_twice_ids", "ac_old_valid_before_release_ids")
+    for rule, lst in sorted(stats["ac_impossible_ids"].items()):
+        print(f"left out ({rule}):", "; ".join(f"{i} ({sp}): {why}" for _, _, _, i, sp, why in sorted(lst)))
+    printable = {k: (dict(v) if isinstance(v, Counter) else v) for k, v in stats.items()
+                 if k not in hidden and k != "ac_impossible_ids"}
     print("STATS", printable)
     for k in hidden:
         print(f"{k}:", ", ".join(sorted(stats[k])))
