@@ -1,6 +1,7 @@
 """Merge the per-source files in data/src/ into the compact files the page loads.
 
-    python3 tools/build.py
+    python3 tools/build.py                          # every source file in data/src/
+    python3 tools/build.py --sources movebank,obis  # only these
 
 Reads   data/src/<key>.json      one per platform (see SOURCE_SCHEMA.md)
         data/src/_taxa.json      optional: names resolved by tools/enrich_taxa.py
@@ -72,10 +73,10 @@ class UnionFind:
             self.p[ra] = rb
 
 
-def load_sources():
+def load_sources(only=None):
     out = []
     for path in sorted(SRC_DIR.glob("*.json")):
-        if path.name.startswith("_"):
+        if path.name.startswith("_") or (only and path.stem not in only):
             continue
         p = json.loads(path.read_text(encoding="utf-8"))
         errors, _, stats = validate(p)
@@ -88,47 +89,82 @@ def load_sources():
     return out
 
 
+def binomial(name):
+    """'Phoca largha Pallas, 1811' -> 'phoca largha': the first two words, so an author citation does not hide a match."""
+    return " ".join((name or "").lower().split()[:2])
+
+
 def dedupe(sources):
     """Drop copies of the same tagged individual published on more than one platform.
 
-    Two datasets are the same dataset when they share an alias (a DOI, a Movebank study id ...).
-    Inside one such dataset, two telemetry records are the same animal when their owner-given
-    identifiers are equal, ignoring case and surrounding spaces. Sightings are never merged.
+    Rule 1. Two datasets on different platforms are the same dataset when they share an alias (a DOI, a Movebank
+            study id, a network collection code, with or without its node prefix) or carry the same title. Inside one such dataset, two records are
+            the same animal when their owner-given identifiers are equal, ignoring case and surrounding spaces.
+    Rule 2. Whatever the dataset, two records on different platforms are the same animal when the identifier, the
+            species and the position (to 4 decimals, about 11 m) are all equal.
+    Rule 3. Inside one platform, two records in different datasets are the same record when the identifier, the
+            species, the position and the time of the fix are all equal (a dataset registered twice, or a project
+            copy next to a network copy). The first is kept.
+    For rules 1 and 2 the copy with the newest fix is kept; on a tie, the platform closer to the data owner
+    (PRIORITY). Sightings are never merged.
     Returns (set of (source, index) to drop, {(source, index): [other platforms]}, pair counts).
     """
+    order = {k: i for i, k in enumerate(PRIORITY)}
+    tele = [p for p in sources if p["kind"] == "telemetry"]
     uf = UnionFind()
-    for p in sources:
-        if p["kind"] != "telemetry":
-            continue
+    for p in tele:
         for did, d in p["datasets"].items():
             node = ("ds", p["source"], did)
             uf.find(node)
             for al in d.get("aliases", []):
-                uf.union(node, ("alias", norm_alias(al)))
-    groups = defaultdict(list)  # (dataset cluster, individual) -> [(source, index, t)]
-    for p in sources:
-        if p["kind"] != "telemetry":
-            continue
-        for i, a in enumerate(p["animals"]):
-            root = uf.find(("ds", p["source"], a["dataset"]))
-            groups[(root, a["individual"].strip().casefold())].append((p["source"], i, a["t"]))
-    order = {k: i for i, k in enumerate(PRIORITY)}
+                al = norm_alias(al)
+                uf.union(node, ("alias", al))
+                if al.startswith("otn:") and "." in al:      # "otn:NEP.TOPPWS" (node.collection) is collection "otn:TOPPWS"
+                    uf.union(node, ("alias", "otn:" + al.rsplit(".", 1)[1]))
+            uf.union(node, ("title", norm_alias(d["name"])))
     drop, also, pairs = set(), defaultdict(list), Counter()
-    for members in groups.values():
-        if len({m[0] for m in members}) < 2:
-            continue  # repeats inside one platform are that fetcher's business, not a cross-platform copy
-        keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
-        for m in members:
-            if m is keep or m[0] == keep[0]:
+
+    def settle(groups, rule):
+        for members in groups.values():
+            members = [m for m in members if (m[0], m[1]) not in drop]
+            if len({m[0] for m in members}) < 2:
                 continue
-            drop.add((m[0], m[1]))
-            also[(keep[0], keep[1])].append(m[0])
-            pairs[f"{m[0]} copy of {keep[0]}"] += 1
+            keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+            for m in members:
+                if m[0] == keep[0]:
+                    continue
+                drop.add((m[0], m[1]))
+                also[(keep[0], keep[1])].append(m[0])
+                pairs[f"{m[0]} copy of {keep[0]} ({rule})"] += 1
+
+    by_dataset, by_place = defaultdict(list), defaultdict(list)
+    for p in tele:
+        for i, a in enumerate(p["animals"]):
+            ident = a["individual"].strip().casefold()
+            by_dataset[(uf.find(("ds", p["source"], a["dataset"])), ident)].append((p["source"], i, a["t"]))
+            if a.get("sci"):
+                by_place[(ident, binomial(a["sci"]), round(a["lat"], 4), round(a["lon"], 4))].append((p["source"], i, a["t"]))
+    settle(by_dataset, "same dataset and ID")
+    settle(by_place, "same ID, species and position")
+    for p in tele:                                   # rule 3
+        seen = {}
+        for i, a in enumerate(p["animals"]):
+            if (p["source"], i) in drop or not a.get("sci"):
+                continue
+            key = (a["individual"].strip().casefold(), binomial(a["sci"]), round(a["lat"], 4), round(a["lon"], 4), a["t"])
+            if key in seen and seen[key] != a["dataset"]:
+                drop.add((p["source"], i))
+                pairs[f"{p['source']} record listed in two {p['source']} datasets"] += 1
+            else:
+                seen.setdefault(key, a["dataset"])
     return drop, also, pairs
 
 
 def main():
-    sources = load_sources()
+    only = None
+    if "--sources" in sys.argv:
+        only = set(sys.argv[sys.argv.index("--sources") + 1].split(","))
+    sources = load_sources(only)
     if not sources:
         raise SystemExit("no source files in data/src/")
     taxa_path = SRC_DIR / "_taxa.json"

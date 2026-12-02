@@ -28,7 +28,7 @@ All are read without credentials.
 
 Left out on purpose: records that cannot be tied to one individual (no `organismID`), OBIS-SEAMAP datasets "aggregated per 1-degree cell" (a cell centre and a list of animals, not a fix), fixes the platform flags as outliers, fixes at exactly 0,0 or dated in the future, and people or test tags.
 
-The same study is often published on two platforms. When two datasets share a DOI or a Movebank study id and an animal has the same owner-given ID in both, it is drawn once, using the copy with the newest fix.
+The same study is often published on two platforms. An animal is drawn once when two platforms carry the same study (a shared DOI, Movebank study id, network collection code or title) with the same owner-given animal ID, or when the ID, species and position are identical. The copy with the newest fix is kept. A record that one platform lists in two of its own datasets is also drawn once. Copies that share none of these cannot be recognised and would appear twice.
 
 ## How precise a position is
 
@@ -94,6 +94,7 @@ Check each provider's current terms before any public or commercial use.
 
 ## Known limits
 
+- GBIF limits how fast it can be read, so its tracking datasets are only partly fetched. The page's About section gives the exact number reached.
 - Two platforms that were planned are not included yet: IMOS animal tracking (Australia) and the Ocean Tracking Network's own server. Many of their datasets are present through OBIS.
 - Movebank's public service withholds some recent fixes and does not return per-fix error estimates, so Movebank animals show no reported accuracy.
 - OBIS and GBIF often hold a thinned copy of a study (for example the first fix of each hour), so the newest record there can be older than the newest fix on the original platform.

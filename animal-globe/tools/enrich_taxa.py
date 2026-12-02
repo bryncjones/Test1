@@ -19,10 +19,11 @@ Rules. They err on the side of saying nothing:
    HIGHERRANK  only a genus or higher taxon matched (the species is not in the backbone). The name
                is kept as written; the higher taxon gives the group.
    NONE        nothing is known; the group is "other".
-2. Common name: the one the platform itself supplied (most frequent across its records), else from
-   /v1/species/<key>/vernacularNames: the English name the IUCN Red List source marks as preferred,
-   else the English name listed most often. Names with a comma, a digit or more than 40 characters
-   are ignored. No fallback from a subspecies to its species.
+2. Common name, in this order: (a) the name iNaturalist supplies, because it is asked for in English;
+   (b) from /v1/species/<key>/vernacularNames, the English name the IUCN Red List source marks as
+   preferred, else the English name listed most often (names with a comma, a digit or more than 40
+   characters are ignored; no fallback from a subspecies to its species); (c) the name a tracking
+   platform put on its records, whose language is not stated and is sometimes not English.
 3. Group, from the classification GBIF returns today (checked on 2026-12-02: it has no class
    Reptilia, and gives ray-finned fishes no class at all, only an order ending in -iformes):
        class Aves                                              bird
@@ -138,8 +139,9 @@ def red_list(h, key):
     return code if code in IUCN_CODES else None
 
 
-def resolve(h, key, platform_common):
-    out = {"sci": None, "common": platform_common, "group": "other", "kingdom": None, "phylum": None, "class": None,
+def resolve(h, key, english_common, record_common):
+    """english_common: a name known to be English (iNaturalist). record_common: a name from a tracking platform's records."""
+    out = {"sci": None, "common": english_common or record_common, "group": "other", "kingdom": None, "phylum": None, "class": None,
            "order": None, "family": None, "genus": None, "rank": None, "iucn": None, "gbifKey": None,
            "match": "NONE", "confidence": None, "status": None}
     if key.startswith("common:"):
@@ -170,8 +172,8 @@ def resolve(h, key, platform_common):
                            **{k: acc.get(k) for k in ("kingdom", "phylum", "class", "order", "family", "genus")})
         out["group"] = group_of(out)
         if out["kingdom"] == "Animalia":
-            if not out["common"] and out["rank"] in RANKS_WITH_COMMON:
-                out["common"] = english_name(h, out["gbifKey"])
+            if not english_common and out["rank"] in RANKS_WITH_COMMON:
+                out["common"] = english_name(h, out["gbifKey"]) or record_common
             if out["rank"] == "SPECIES":
                 out["iucn"] = red_list(h, out["gbifKey"])
         return out
@@ -185,19 +187,22 @@ def resolve(h, key, platform_common):
 
 
 def collect():
-    """Distinct keys from every source file, with the common names the platforms supplied."""
-    keys, commons = {}, {}
+    """Distinct keys from every source file, with the common names the platforms supplied: (keys, English ones, others)."""
+    keys, english, other = {}, {}, {}
     for path in sorted(SRC_DIR.glob("*.json")):
         if path.name.startswith("_"):
             continue
-        for a in json.loads(path.read_text(encoding="utf-8"))["animals"]:
+        src = json.loads(path.read_text(encoding="utf-8"))
+        bucket = english if src["source"] == "inat" else other
+        for a in src["animals"]:
             k = a.get("sci") or ("common:" + a["common"] if a.get("common") else None)
             if not k:
                 continue
             keys[k] = keys.get(k, 0) + 1
             if a.get("common"):
-                commons.setdefault(k, Counter())[a["common"]] += 1
-    return keys, {k: c.most_common(1)[0][0] for k, c in commons.items()}
+                bucket.setdefault(k, Counter())[a["common"]] += 1
+    top = lambda d: {k: c.most_common(1)[0][0] for k, c in d.items()}
+    return keys, top(english), top(other)
 
 
 def main():
@@ -207,16 +212,16 @@ def main():
     args = ap.parse_args()
     if args.names_file:
         keys = {ln.strip(): 1 for ln in open(args.names_file, encoding="utf-8") if ln.strip()}
-        commons = {}
+        english, other = {}, {}
     else:
-        keys, commons = collect()
+        keys, english, other = collect()
     h = Http("taxa", min_interval=0.11)
     names = sorted(keys)
     failed = []
 
     def work(k):
         try:
-            return k, resolve(h, k, commons.get(k))
+            return k, resolve(h, k, english.get(k), other.get(k))
         except Exception as e:  # one bad name must not lose the rest; it is listed and left unresolved
             failed.append((k, repr(e)[:160]))
             return k, None

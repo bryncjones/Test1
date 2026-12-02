@@ -925,7 +925,7 @@ function renderCard(a, track) {
     a.acc != null ? h('span', { class: 'note', text: 'Uncertainty as reported by the platform.' }) : null);
   if (!a.L.kind) {
     const bits = [];
-    if (a.fixes != null) bits.push(a.fixes === 1 ? '1 fix held by the platform' : `${fmtInt(a.fixes)} fixes held by the platform`);
+    if (a.fixes != null) bits.push(a.fixes === 1 ? '1 valid record on the platform' : `${fmtInt(a.fixes)} valid records on the platform`);
     if (a.first != null) bits.push(`first fix ${fmtTime(a.first, true)}`);
     if (track) {
       const n = track.length / 3, days = (track[track.length - 1] - track[2]) / 86400;
@@ -1162,9 +1162,9 @@ function renderAbout(index) {
       ...index.sources.map((s) => h('div', { style: 'margin-bottom:10px' },
         h('p', null, h('a', { href: safeUrl(s.homepage) || '#', target: '_blank', rel: 'noopener noreferrer', text: s.name }), `: ${fmtInt(s.count)} ${s.kind === 'sighting' ? 'sightings' : 'animals'} in ${fmtInt(s.datasets)} ${s.datasets === 1 ? 'dataset' : 'datasets'}.`),
         h('p', { text: s.notes }),
-        h('p', { class: 'src-meta', text: `Fetched ${s.fetchedAt.replace('T', ' ').replace('Z', ' UTC')} · Licence: ${s.license}${s.droppedAsCopies ? ` · ${fmtInt(s.droppedAsCopies)} copies of animals shown under another platform were left out` : ''}` })))),
+        h('p', { class: 'src-meta', text: `Fetched ${s.fetchedAt.replace('T', ' ').replace('Z', ' UTC')} · Licence: ${s.license}${s.droppedAsCopies ? ` · ${fmtInt(s.droppedAsCopies)} duplicate records left out` : ''}` })))),
     merged.length ? h('div', null, h('h3', { text: 'The same animal on two platforms' }),
-      h('p', { text: 'When two platforms publish the same study and the same animal ID, the animal is drawn once, using the copy with the newest fix.' }),
+      h('p', { text: 'Studies are often published on more than one platform. An animal is drawn once when two platforms carry the same study (a shared DOI, study number, collection code or title) with the same animal ID, or when the ID, species and position are identical. The copy with the newest fix is kept. A record that one platform lists in two of its own datasets is also drawn once. Copies that share none of these cannot be recognised and would appear twice.' }),
       h('ul', null, merged.map(([k, n]) => h('li', { text: `${fmtInt(n)} × ${k}` })))) : null,
     h('div', null, h('h3', { text: 'How precise is a position?' }),
       h('p', { text: 'The coordinates are shown exactly as published. How close they are to the animal depends on the method. The figures below are rough, typical values given as general guidance. They do not come from the platforms and were not checked against a cited source for this page. Where a platform reports an uncertainty for a record, the animal’s card shows it.' }),

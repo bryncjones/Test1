@@ -734,7 +734,7 @@ def assemble(included, info, disc, results, order):
         f"telemetry; {len(disc['dups'])} datasets registered twice under the same DOI were merged). "
         f"Fetched: {len(done)} of {len(included)} datasets, giving {len(animals):,} animals in {len(datasets)} datasets. "
         + (f"NOT reached within the time budget: {len(nr)} datasets with {nr_orgs:,} organismIDs and {nr_recs:,} records "
-           f"(datasets were taken newest last-record-year first, so the ones left out are the older ones). " if nr else
+           f"(GBIF limits how fast it can be read; the datasets still missing are a mix of large and small ones, old and recent). " if nr else
            "Every kept dataset was fetched. ")
         + f"Left out: records without organismID ({sk.get('noOrganismId', 0):,} read and skipped); records whose eventDate is missing or "
         f"coarser than a day ({sk.get('noDayPreciseDate', 0):,}); records GBIF flags with a coordinate issue, which are excluded by the "
