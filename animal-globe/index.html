@@ -228,6 +228,7 @@ details.about summary { cursor: pointer; font-weight: 500; }
   .instruments { bottom: calc(var(--sheet-peek) + env(safe-area-inset-bottom, 0px) + 10px); }
   .credit { display: none; }
 }
+@media (max-height: 520px) { .brand p, .credit { display: none; } }   /* short screens: the globe needs the room */
 @media (prefers-reduced-motion: reduce) { .console { transition: none; } }
 </style>
 </head>
@@ -975,9 +976,9 @@ function renderTally() {
   const loading = layers.length < expectedLayers;
   $('#tally').replaceChildren(
     h('span', null, h('span', { class: 'big', text: fmtInt(stats.tagged) }), h('span', { class: 'unit', text: 'tagged animals' })),
-    h('span', null, h('span', { class: 'big', text: fmtInt(stats.species) }), h('span', { class: 'unit', text: 'kinds of animal among them' })),
+    h('span', null, h('span', { class: 'big', text: fmtInt(stats.species) }), h('span', { class: 'unit', text: stats.species === 1 ? 'kind of animal among them' : 'kinds of animal among them' })),
     h('span', { class: 'sub', text: `${fmtInt(stats.live)} with a fix in the last 30 days${loading ? ' · still loading…' : ''}` }),
-    stats.sightings ? h('span', { class: 'sub', text: `Plus ${fmtInt(stats.sightings)} sightings by people, of ${fmtInt(stats.sightingSpecies)} kinds` }) : null,
+    stats.sightings ? h('span', { class: 'sub', text: `Plus ${fmtInt(stats.sightings)} sighting${stats.sightings === 1 ? '' : 's'} by people, of ${fmtInt(stats.sightingSpecies)} kind${stats.sightingSpecies === 1 ? '' : 's'}` }) : null,
     snapshotLabel ? h('span', { class: 'sub', text: snapshotLabel }) : null);
 }
 
