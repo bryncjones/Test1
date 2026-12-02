@@ -693,12 +693,13 @@ window.addEventListener('resize', layout);
 
 // ---------- filters ----------
 const filters = { sources: new Set(), groups: new Set(), methods: new Set(), window: 0, taxon: null, dataset: null, density: false };
-const stats = { tagged: 0, sightings: 0, live: 0, species: 0 };
+const stats = { tagged: 0, sightings: 0, live: 0, species: 0, sightingSpecies: 0 };
 let nowSec = Date.now() / 1000;
 
 function applyFilters() {
   nowSec = Date.now() / 1000;
   const groupCount = new Uint32Array(groupKeys.length), methodCount = new Uint32Array(methodKeys.length), taxonCount = new Map();
+  const taggedTaxa = new Set(), sightingTaxa = new Set();
   stats.tagged = stats.sightings = stats.live = 0;
   for (const L of layers) {
     const c = L.cols, srcOn = filters.sources.has(L.key);
@@ -714,7 +715,7 @@ function applyFilters() {
       L.state[i] = on ? (age <= LIVE_SECONDS ? 2 : 1) : 0;
       if (on) {
         shown++;
-        if (L.kind) stats.sightings++; else { stats.tagged++; if (age <= LIVE_SECONDS) stats.live++; }
+        if (L.kind) { stats.sightings++; sightingTaxa.add(tx); } else { stats.tagged++; taggedTaxa.add(tx); if (age <= LIVE_SECONDS) stats.live++; }
         taxonCount.set(tx, (taxonCount.get(tx) || 0) + 1);
       }
     }
@@ -722,7 +723,7 @@ function applyFilters() {
     L.points.geometry.attributes.aState.needsUpdate = true;
     L.points.visible = srcOn;
   }
-  stats.species = taxonCount.size;
+  stats.species = taggedTaxa.size; stats.sightingSpecies = sightingTaxa.size;
   globeMat.uniforms.uDensityOn.value = filters.density ? 1 : 0;
   renderTally(); renderFacetCounts(groupCount, methodCount); renderSpecies(taxonCount); renderActive();
   if (selected && selected.layer.state[selected.i] === 0) select(null);
@@ -759,7 +760,8 @@ function pick(x, y, maxPx) {
     }
   }
   // Nearest first; among marks at the same spot, tagged animals before sightings, then the most recent fix.
-  out.sort((a, b) => (Math.abs(a.d - b.d) > 1.5 ? a.d - b.d : (a.layer.kind - b.layer.kind) || (b.layer.cols.t[b.i] - a.layer.cols.t[a.i])));
+  const ring = (h) => Math.floor(h.d / 2);   // 2-pixel bands: marks in the same band count as equally near
+  out.sort((a, b) => (ring(a) - ring(b)) || (a.layer.kind - b.layer.kind) || (b.layer.cols.t[b.i] - a.layer.cols.t[a.i]) || (a.i - b.i));
   return out;
 }
 
@@ -787,7 +789,8 @@ function hover(x, y) {
 }
 
 function clickAt(x, y, maxPx) {
-  const hits = pick(x, y, maxPx);
+  let hits = pick(x, y, 9);                 // the same reach as the hover label, so a click selects the animal the label named
+  if (!hits.length && maxPx > 9) hits = pick(x, y, maxPx);
   if (!hits.length) { select(null); return; }
   select(hits[0]);
   renderHere(hits.slice(1, 60), hits.length - 1);
@@ -972,8 +975,9 @@ function renderTally() {
   const loading = layers.length < expectedLayers;
   $('#tally').replaceChildren(
     h('span', null, h('span', { class: 'big', text: fmtInt(stats.tagged) }), h('span', { class: 'unit', text: 'tagged animals' })),
-    h('span', null, h('span', { class: 'big', text: fmtInt(stats.species) }), h('span', { class: 'unit', text: 'species and other taxa' })),
-    h('span', { class: 'sub', text: `${fmtInt(stats.live)} with a fix in the last 30 days · ${fmtInt(stats.sightings)} sightings by people${loading ? ' · still loading…' : ''}` }),
+    h('span', null, h('span', { class: 'big', text: fmtInt(stats.species) }), h('span', { class: 'unit', text: 'kinds of animal among them' })),
+    h('span', { class: 'sub', text: `${fmtInt(stats.live)} with a fix in the last 30 days${loading ? ' · still loading…' : ''}` }),
+    stats.sightings ? h('span', { class: 'sub', text: `Plus ${fmtInt(stats.sightings)} sightings by people, of ${fmtInt(stats.sightingSpecies)} kinds` }) : null,
     snapshotLabel ? h('span', { class: 'sub', text: snapshotLabel }) : null);
 }
 
