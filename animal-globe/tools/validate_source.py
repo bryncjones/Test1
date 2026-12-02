@@ -120,6 +120,10 @@ def validate(p):
         tf = a.get("tFirst")
         if tf is not None and (not isinstance(tf, int) or (isinstance(t, int) and tf > t)):
             E(f"{tag}: tFirst must be integer epoch ms and not after t")
+        th = a.get("tHeardLater")
+        if th is not None and (not isinstance(th, int) or isinstance(th, bool) or (isinstance(t, int) and th <= t)
+                               or (fetched_ms is not None and th > fetched_ms + 86400000)):
+            E(f"{tag}: tHeardLater must be integer epoch ms after t and not in the future")
         n = a.get("n")
         if n is not None and (not isinstance(n, int) or n < 1):
             E(f"{tag}: n must be a positive integer or absent")

@@ -43,6 +43,7 @@ Every value must come from a live response of the source's API. Nothing is inven
 | `tPrecision` | `"datetime"` or `"date"`, optional | `date` when the source gives only a day. Default `datetime`. |
 | `tFirst` | integer, optional | Epoch ms of the earliest fix known for this individual. |
 | `n` | integer, optional | Number of fixes the source holds for this individual, if it says. |
+| `tHeardLater` | integer, optional | Epoch ms. The platform holds a later record of this animal (a detection or a fix) that is **not** used for its position because it could not be confirmed as a true position of this animal (rejected by the owner's quality control, outside the period the tag was on the animal, at an unnamed station, or a species-impossible place). The time of the newest such record. Must be later than `t`. |
 | `track` | array, optional | Up to 40 most recent fixes as `[lon, lat, tMs]`, oldest first. The last point equals this animal's `lon`, `lat`, `t`. Include it when the API gives recent fixes cheaply. |
 | `common` | string, optional | A common name only if the source itself supplies one. |
 | `taxonRank`, `sex`, `lifeStage` | string, optional | As the source gives them. |

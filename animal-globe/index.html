@@ -810,7 +810,7 @@ function describe(L, i) {
     method: methodKeys[c.m[i]], group: groupKeys[t.g], realm: REALMS[L.realm[i]],
     kindLabel: L.kind ? 'Sighting' : 'Tagged animal',
     url: safeUrl(L.urlPrefix ? L.urlPrefix + c.name[i] : L.sparse.url?.[i]) || safeUrl(ds?.url), also: L.sparse.also?.[i] || null, credit: L.sparse.credit?.[i] || null,
-    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null, namedAs: L.sparse.as?.[i] || null, nameFrom: L.sparse.nameFrom?.[i] || null, asCommon: L.sparse.asCommon?.[i] || null,
+    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null, namedAs: L.sparse.as?.[i] || null, nameFrom: L.sparse.nameFrom?.[i] || null, asCommon: L.sparse.asCommon?.[i] || null, later: L.sparse.later?.[i] || null,
   };
 }
 const trimNum = (v, dp) => { const s = v.toFixed(dp); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s; };
@@ -923,6 +923,12 @@ function renderCard(a, track) {
     h('span', { class: 'note data', text: `${dms(a.lat, 'N', 'S')}  ${dms(a.lon, 'E', 'W')}` }),
     h('span', { class: 'note', text: 'Latitude, longitude in decimal degrees (WGS84), as the platform published them.' }));
   fact(a.L.kind ? 'Seen' : 'Last fix', h('span', { class: 'data', text: fmtTime(a.time, a.dateOnly) }), h('span', { class: 'note', text: ago(a.time) + (a.dateOnly ? '. The platform gives the day only.' : '') }));
+  if (a.later) {
+    const [lt, lp] = a.later, when = fmtTime(lt, true);
+    fact('Later record', h('span', { class: 'data', text: when }), h('span', { class: 'note', text: lp === a.L.key
+      ? `${a.L.src.name} holds a later record of this animal, dated ${when}, that is not used here: it could not be confirmed as a true position of this animal (see the notes on this source).`
+      : `${index_sources_name(lp)} holds a later copy of this animal\u2019s record, dated ${when}. This globe uses ${a.L.src.name}\u2019s record because it comes from the platform the data owner publishes to, which applies the owner\u2019s own checks.` }));
+  }
   fact('Method', method[0], h('span', { class: 'note', text: method[1] }));
   fact('Accuracy', a.acc != null ? h('span', { class: 'data', text: `± ${fmtMetres(a.acc)}` }) : 'Not reported for this record',
     a.acc != null ? h('span', { class: 'note', text: 'Uncertainty as reported by the platform.' }) : null);
@@ -1170,7 +1176,7 @@ function renderAbout(index) {
         h('p', { text: s.notes }),
         h('p', { class: 'src-meta', text: `Fetched ${s.fetchedAt.replace('T', ' ').replace('Z', ' UTC')} · Licence: ${s.license}${s.droppedAsCopies ? ` · ${fmtInt(s.droppedAsCopies)} duplicate records left out` : ''}` })))),
     merged.length ? h('div', null, h('h3', { text: 'The same animal on two platforms' }),
-      h('p', { text: 'Studies are often published on more than one platform. An animal is drawn once when two platforms carry the same study (a shared DOI, study number, collection code or title) with the same animal ID, or when the ID, species and position are identical. The copy with the newest fix is kept. A record that one platform lists in two of its own datasets is also drawn once. Copies that share none of these cannot be recognised and would appear twice.' }),
+      h('p', { text: 'Studies are often published on more than one platform. An animal is drawn once when two platforms carry the same study (a shared DOI, study number, collection code or title) with the same animal ID, when the ID, species and position are identical, or when the ID and species match and the positions are within 500 km. The record from the platform the data owner publishes to (Movebank, IMOS, Ocean Tracking Network) is used over a copy on OBIS or GBIF, even when the copy is newer, because the originating platform applies the owner\u2019s own checks; the card then says that a later copy exists. Otherwise the copy with the newest fix is used. A record that one platform lists in two of its own datasets is also drawn once. Copies that share none of these cannot be recognised and would appear twice.' }),
       h('ul', null, merged.map(([k, n]) => h('li', { text: `${fmtInt(n)} × ${k}` })))) : null,
     h('div', null, h('h3', { text: 'How precise is a position?' }),
       h('p', { text: 'The coordinates are shown exactly as published. How close they are to the animal depends on the method. The figures below are rough, typical values given as general guidance. They do not come from the platforms and were not checked against a cited source for this page. Where a platform reports an uncertainty for a record, the animal’s card shows it.' }),

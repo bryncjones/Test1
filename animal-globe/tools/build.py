@@ -28,6 +28,10 @@ CHUNK = 1000
 # When the same individual is published on two platforms, the copy with the newest fix wins;
 # on a tie the platform that is closer to the data owner wins (earlier in this list).
 PRIORITY = ["movebank", "imos", "otn", "obis", "gbif", "inat"]
+# Platforms the data owners publish to directly. OBIS and GBIF are aggregators that carry copies of their datasets,
+# often thinned, and without the checks the originating platform applies (IMOS's on-animal window and detection QC,
+# for example). When both hold the same animal, the originating platform's record is used even if the copy is newer.
+ORIGIN = {"movebank", "imos", "otn"}
 METHOD_LIST = ["gps", "argos", "geolocator", "acoustic", "radio", "satellite", "release", "sighting", "other", "unknown"]
 # Groups are taxonomic (see tools/enrich_taxa.py, rule 3). They say nothing about where an animal lives.
 GROUPS = ["bird", "marine-mammal", "bat", "mammal", "shark-ray", "fish", "sea-turtle", "reptile", "amphibian",
@@ -123,13 +127,17 @@ def dedupe(sources):
     Rule 3. Inside one platform, two records in different datasets are the same record when the identifier, the
             species, the position and the time of the fix are all equal (a dataset registered twice, or a project
             copy next to a network copy). The first is kept.
-    For rules 1 and 2 the copy with the newest fix is kept; on a tie, the platform closer to the data owner
-    (PRIORITY). Sightings are never merged.
+    For rules 1 and 2 the record from an originating platform (ORIGIN) is kept over an aggregator's copy, whatever
+    their dates; among records of the same kind the newest fix is kept, then the platform closer to the data owner
+    (PRIORITY). When a dropped copy is newer than the record kept, its time and platform are returned in `later`
+    so the page can say that a later record exists and is not used. Sightings are never merged.
     When the copy that is kept has no species name and a dropped copy has one, the name is carried over.
     Returns (set of (source, index) to drop, {(source, index): [other platforms]}, pair counts,
-             {(source, index): (platform, sci, common)} names carried over).
+             {(source, index): (platform, sci, common)} names carried over, {(source, index): (t ms, platform)} later).
     """
     order = {k: i for i, k in enumerate(PRIORITY)}
+    rank = lambda m: (0 if m[0] in ORIGIN else 1, -m[2], order.get(m[0], 99))
+    later = {}
     animals_of = {p["source"]: p["animals"] for p in sources}
     borrowed = {}
     tele = [p for p in sources if p["kind"] == "telemetry"]
@@ -151,7 +159,7 @@ def dedupe(sources):
             members = [m for m in members if (m[0], m[1]) not in drop]
             if len({m[0] for m in members}) < 2:
                 continue
-            keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+            keep = min(members, key=rank)
             kept = animals_of[keep[0]][keep[1]]
             for m in members:
                 if m[0] == keep[0]:
@@ -160,6 +168,8 @@ def dedupe(sources):
                 also[(keep[0], keep[1])].append(m[0])
                 pairs[f"{m[0]} copy of {keep[0]} ({rule})"] += 1
                 other = animals_of[m[0]][m[1]]
+                if m[2] > keep[2] and m[2] > later.get((keep[0], keep[1]), (0, None))[0]:
+                    later[(keep[0], keep[1])] = (m[2], m[0])
                 if not kept.get("sci") and other.get("sci") and (keep[0], keep[1]) not in borrowed:
                     borrowed[(keep[0], keep[1])] = (m[0], other["sci"], other.get("common"))
 
@@ -181,7 +191,7 @@ def dedupe(sources):
     for key, members in by_name.items():
         if len({m[0] for m in members}) < 2:
             continue
-        keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+        keep = min(members, key=rank)
         k = animals_of[keep[0]][keep[1]]
         close = [m for m in members if m is keep or km_between(k, animals_of[m[0]][m[1]]) <= 500]
         if len({m[0] for m in close}) > 1:
@@ -198,7 +208,7 @@ def dedupe(sources):
                 pairs[f"{p['source']} record listed in two {p['source']} datasets"] += 1
             else:
                 seen.setdefault(key, a["dataset"])
-    return drop, also, pairs, borrowed
+    return drop, also, pairs, borrowed, later
 
 
 def main():
@@ -213,7 +223,7 @@ def main():
     if not resolved:
         print("note: data/src/_taxa.json is missing, so common names, groups and Red List status will be blank")
 
-    drop, also, pairs, borrowed = dedupe(sources)
+    drop, also, pairs, borrowed, later = dedupe(sources)
 
     # Common names the platforms themselves supplied, used only when the resolver has none.
     source_common = defaultdict(Counter)
@@ -277,7 +287,7 @@ def main():
         key = p["source"]
         ds_ids, ds_index = [], {}
         cols = {c: [] for c in ("ds", "tx", "name", "lat", "lon", "t", "t0", "n", "m", "acc", "tp")}
-        sparse = {c: {} for c in ("url", "also", "credit", "sex", "stage", "as", "nameFrom", "asCommon")}
+        sparse = {c: {} for c in ("url", "also", "credit", "sex", "stage", "as", "nameFrom", "asCommon", "later")}
         tracks, dropped_dupe, dropped_kingdom = {}, 0, 0
         for i, a in enumerate(p["animals"]):
             if (key, i) in drop:
@@ -300,6 +310,13 @@ def main():
             cols["tx"].append(tx)
             if named_differently(a, taxa[tx]):
                 sparse["as"][j] = a["sci"]
+            # A later record that is not used: the platform's own (tHeardLater) or a newer copy on an aggregator.
+            cands = [(a["tHeardLater"], key)] if a.get("tHeardLater") else []
+            if (key, i) in later:
+                cands.append(later[(key, i)])
+            if cands:
+                lt, lp = max(cands)
+                sparse["later"][j] = [lt // 1000, lp]
             if name_from:
                 sparse["nameFrom"][j] = name_from
             elif not a.get("sci") and a.get("common") and taxa[tx]["sci"]:
