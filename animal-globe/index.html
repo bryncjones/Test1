@@ -149,6 +149,11 @@ a:hover { text-decoration-color: var(--ink); }
 .btn:hover { background: var(--raise-2); }
 .btn.small { padding: 2px 8px; font-size: 0.76rem; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.photo { margin: 0; display: grid; gap: 5px; }
+.photo .frame { background: var(--line); border-radius: 6px; overflow: hidden; aspect-ratio: 4 / 3; max-height: 230px; display: grid; place-items: center; }
+.photo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.photo figcaption { color: var(--muted); font-size: 0.76rem; line-height: 1.4; }
+.photo figcaption a { color: inherit; }
 
 /* Filters */
 .layer { display: grid; grid-template-columns: auto 12px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 4px 0; }
@@ -899,6 +904,33 @@ function drawTrack(flat) {
 // ---------- panel rendering ----------
 function realmDot(realm, ring) { return h('span', { class: 'dot' + (ring ? ' ring' : ''), style: `--c: var(${realm.css})` }); }
 
+// Example photos: one free-licensed iNaturalist photo per taxon (tools/fetch_taxon_photos.py), loaded on first use.
+let photosData, photosP;
+function loadPhotos() {
+  return photosP ||= fetch('data/photos.json').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => (photosData = d));
+}
+const LICENCE_LABEL = (code) => code === 'cc0' ? 'CC0' : 'CC ' + code.replace(/^cc-/, '').toUpperCase();
+function photoFigure(a) {
+  const tx = a.L.cols.tx[a.i], fig = h('figure', { class: 'photo' });
+  fig.hidden = true;
+  const fill = (P) => {
+    const v = P?.photos?.[tx];
+    if (!v) return;
+    const [hostI, id, ext, lic, who] = v, host = P.hosts[hostI];
+    const rank = (a.t.rank || '').toLowerCase();
+    const what = rank === 'species' || rank === 'subspecies' || !rank ? 'this species' : `this ${rank} (one member of it)`;
+    const img = h('img', { src: `${host}${id}/medium.${ext}`, alt: `Example photo of ${a.title}`, loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
+    img.addEventListener('error', () => { fig.hidden = true; });
+    fig.replaceChildren(h('div', { class: 'frame' }, img),
+      h('figcaption', null, `Example photo of ${what}, not of this animal. `,
+        h('a', { href: `https://www.inaturalist.org/photos/${id}`, target: '_blank', rel: 'noopener noreferrer', text: `© ${who || 'iNaturalist user'}, ${LICENCE_LABEL(lic)}` }),
+        ', via iNaturalist.'));
+    fig.hidden = false;
+  };
+  if (photosData !== undefined) fill(photosData); else loadPhotos().then(fill);
+  return fig;
+}
+
 function renderCard(a, track) {
   const card = $('#card');
   const method = METHOD_INFO[a.method] || METHOD_INFO.unknown;
@@ -956,7 +988,7 @@ function renderCard(a, track) {
     h('div', { class: 'card-top' },
       h('div', null, h('h2', { text: a.title }), a.sci && a.sci !== a.title ? h('div', { class: 'sci-line sci', text: a.sci }) : null),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close this animal', onclick: () => select(null), text: '×' })),
-    tags, facts,
+    photoFigure(a), tags, facts,
     h('div', { class: 'card-actions' },
       h('button', { class: 'btn', type: 'button', onclick: () => flyTo(a.lat, a.lon, Math.min(view.alt, 0.35)), text: 'Go to it' }),
       a.t.sci || a.t.common ? h('button', { class: 'btn', type: 'button', onclick: () => { filters.taxon = a.L.cols.tx[a.i]; applyFilters(); }, text: 'Only this species' }) : null,
@@ -1188,6 +1220,8 @@ function renderAbout(index) {
         h('li', { text: 'Sighting: wherever the observer placed it, with the accuracy they stated.' }))),
     h('div', null, h('h3', { text: 'Names and status' }),
       h('p', { text: 'Scientific names are shown as matched to the GBIF backbone taxonomy, with the platform’s own spelling kept on the card when it differs. Common names and Red List categories come from GBIF’s species service at snapshot time and can be out of date.' })),
+    h('div', null, h('h3', { text: 'Example photos' }),
+      h('p', { text: 'The photo on a card is a generic picture of the species (or of one member of a genus or family), not of the tagged or sighted animal. It is the first photo with a Creative Commons licence in iNaturalist\u2019s curated photo list for that taxon, matched by exact scientific name, and it loads from iNaturalist\u2019s servers when the card opens. Each caption names the photographer and licence and links to the photo. Many are CC BY-NC, which does not allow commercial use. A kind of animal without an exact name match or without a free-licensed photo shows none.' })),
     h('div', null, h('h3', { text: 'Base map' }),
       h('p', { text: 'Earth image: the file earth-blue-marble.jpg shipped with the three-globe package. Its name and appearance say NASA Blue Marble; the exact NASA product was not traced. Coastlines and borders: Natural Earth 1:50m via the world-atlas package. Borders are for orientation only.' })),
     index.density ? h('div', null, h('h3', { text: 'The glow layer' }),

@@ -71,6 +71,7 @@ python3 tools/fetch_inat.py
 python3 tools/fetch_gbif_density.py
 python3 tools/enrich_taxa.py               # names, groups, Red List categories
 python3 tools/build.py                     # writes data/index.json, data/animals.*.json, data/tracks/
+python3 tools/fetch_taxon_photos.py        # example photo per taxon -> data/photos.json (after build.py; about 90 minutes uncached)
 ```
 
 Each fetcher writes `data/src/<key>.json` following `tools/SOURCE_SCHEMA.md` and refuses to write a file that breaks that contract (`tools/validate_source.py`). `data/src/` is not committed. Each file's `notes` field says what was covered and what was left out; the page shows it.
@@ -92,6 +93,7 @@ Each fetcher writes `data/src/<key>.json` following `tools/SOURCE_SCHEMA.md` and
 - Tracking data belongs to the owners of each study or dataset. The card for each animal names the study, its licence and its citation where the platform gives them. Movebank's public JSON service does not give a study's licence or citation, so those are blank here; see the study's page on Movebank, whose general terms of use apply.
 - iNaturalist observations are shown with their observer's name and licence (CC0, CC BY or CC BY-NC).
 - Names, common names and Red List categories: GBIF backbone taxonomy and species API.
+- Example photos on the cards: one Creative Commons photo per taxon from iNaturalist (`tools/fetch_taxon_photos.py` writes `data/photos.json`), loaded from iNaturalist's servers when a card opens. Each caption credits the photographer and licence. Many are CC BY-NC (no commercial use). The photo shows the species, not the individual animal.
 - Earth image: `earth-blue-marble.jpg` from the [three-globe](https://github.com/vasturiano/three-globe) package (MIT). Its name and appearance say NASA Blue Marble; the exact NASA product was not traced.
 - Coastlines and borders: Natural Earth 1:50m via the `world-atlas` package. Borders are for orientation only.
 
