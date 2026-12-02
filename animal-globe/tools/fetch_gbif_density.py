@@ -316,7 +316,8 @@ def to_levels(grid, n_levels, cmax):
 
 def encode_png(alpha):
     """Indexed PNG: 256 palette entries, all white, entry i has alpha i. Decodes to white RGBA."""
-    im = Image.fromarray(alpha, "P")
+    h, w = alpha.shape
+    im = Image.frombytes("P", (w, h), np.ascontiguousarray(alpha, dtype=np.uint8).tobytes())
     im.putpalette([255] * 768)
     buf = io.BytesIO()
     # compress_type 1 = zlib Z_FILTERED, measured ~3 % smaller than the default on this image
@@ -556,18 +557,20 @@ def main():
             "it has one; each of the %d steps is a factor of about %.3f in (1 + n); alphaLegend lists the exact record range "
             "behind every alpha value. It is a count per cell, not per square kilometre: cells cover less ground towards "
             "the poles (their width shrinks with the cosine of latitude). "
-            "The image holds %d records: the %d that GBIF's map service reports as its total for Animalia (it maps only "
-            "records that are georeferenced, marked present rather than absent, and free of geospatial issues; map data "
+            "The image holds %d records: the %d that GBIF's map service reports as its total for Animalia (map data "
             "generated %s) plus %d records placed at latitude exactly -90, which the tiles carry one pixel row below the "
-            "map and which are drawn here in the bottom row.%s totalRecords (%d) is every georeferenced animal record in "
-            "the occurrence search at countAsOf, including the ones the map leaves out. These are occurrence records of "
-            "every kind GBIF holds, from the years %s to %s, not tracked individuals%s; they show where people have "
-            "recorded animals as much as where animals are."
+            "map and which are drawn here in the bottom row.%s The map service does not say which records it leaves out; "
+            "its counts match the occurrence search restricted to records that are georeferenced, marked present rather "
+            "than absent, and without geospatial issues (%d at countAsOf, a later moment than the map data). "
+            "totalRecords (%d) is every georeferenced animal record in the occurrence search at countAsOf, including "
+            "the ones the map leaves out. These are occurrence records of every kind GBIF holds, not tracked "
+            "individuals; the map service gives their year range as %s to %s%s. They show where people have recorded "
+            "animals as much as where animals are."
             % (repr(res), args.zoom, n_levels, cmax, n_levels, cmax, legend[0]["alpha"], n_levels, step_factor,
-               total, caps.get("total"), caps.get("generated"), stats["southEdgeRecords"], antimeridian, total_records,
-               caps.get("minYear"), caps.get("maxYear"),
-               (" (by GBIF's basisOfRecord: " + ", ".join(
-                   "%s %d" % kv for kv in sorted(basis_counts.items(), key=lambda kv: -kv[1])) + ")")
+               total, caps.get("total"), caps.get("generated"), stats["southEdgeRecords"], antimeridian,
+               search_same_filter, total_records, caps.get("minYear"), caps.get("maxYear"),
+               (" and the occurrence search splits them by basisOfRecord into " + ", ".join(
+                   "%s %d" % kv for kv in sorted(basis_counts.items(), key=lambda kv: -kv[1])))
                if basis_counts else "")
         ),
         "license": license_text,

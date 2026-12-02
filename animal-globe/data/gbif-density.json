@@ -17,7 +17,7 @@
  "taxon": "Animalia",
  "totalRecords": 2930655237,
  "totalRecordsQuery": "https://api.gbif.org/v1/occurrence/search?kingdomKey=1&hasCoordinate=true&limit=0",
- "countAsOf": "2026-12-01T20:18:24Z",
+ "countAsOf": "2026-12-01T20:19:29Z",
  "recordsDrawn": 2826439754,
  "mapApiTotal": 2826439545,
  "mapApiTotalSource": "https://api.gbif.org/v2/map/occurrence/density/capabilities.json?taxonKey=1",
@@ -40,7 +40,7 @@
  "maxCellRecords": 2974907,
  "alphaLevels": 127,
  "alphaFormula": "level = ceil(127 * ln(1 + n) / ln(1 + 2974907)) for a cell with n records; alpha = round(255 * level / 127); n = 0 gives alpha 0",
- "note": "Each pixel is one 0.087890625-degree cell of GBIF's own EPSG:4326 zoom-2 density tiles, not resampled or smoothed. The image decodes to white with an alpha that is a logarithmic measure of how many GBIF animal occurrence records have coordinates in the cell: level = ceil(127 * ln(1 + n) / ln(1 + 2974907)), alpha = round(255 * level / 127), where 2974907 is the largest count in any cell. Alpha is 0 exactly where GBIF has no record and at least 12 where it has one; each of the 127 steps is a factor of about 1.125 in (1 + n); alphaLegend lists the exact record range behind every alpha value. It is a count per cell, not per square kilometre: cells cover less ground towards the poles (their width shrinks with the cosine of latitude). The image holds 2826439754 records: the 2826439545 that GBIF's map service reports as its total for Animalia (it maps only records that are georeferenced, marked present rather than absent, and free of geospatial issues; map data generated 2026-12-01T05:00Z) plus 209 records placed at latitude exactly -90, which the tiles carry one pixel row below the map and which are drawn here in the bottom row. Records at longitude exactly 180 (1184) are counted by GBIF's tiles in the first column, at longitude -180. totalRecords (2930655237) is every georeferenced animal record in the occurrence search at countAsOf, including the ones the map leaves out. These are occurrence records of every kind GBIF holds, from the years 1500 to 2026, not tracked individuals (by GBIF's basisOfRecord: HUMAN_OBSERVATION 2607222501, PRESERVED_SPECIMEN 89994928, MATERIAL_SAMPLE 53818030, MACHINE_OBSERVATION 41180416, OCCURRENCE 14870368, OBSERVATION 12757725, FOSSIL_SPECIMEN 3482374, MATERIAL_CITATION 2452743, LIVING_SPECIMEN 660524); they show where people have recorded animals as much as where animals are.",
+ "note": "Each pixel is one 0.087890625-degree cell of GBIF's own EPSG:4326 zoom-2 density tiles, not resampled or smoothed. The image decodes to white with an alpha that is a logarithmic measure of how many GBIF animal occurrence records have coordinates in the cell: level = ceil(127 * ln(1 + n) / ln(1 + 2974907)), alpha = round(255 * level / 127), where 2974907 is the largest count in any cell. Alpha is 0 exactly where GBIF has no record and at least 12 where it has one; each of the 127 steps is a factor of about 1.125 in (1 + n); alphaLegend lists the exact record range behind every alpha value. It is a count per cell, not per square kilometre: cells cover less ground towards the poles (their width shrinks with the cosine of latitude). The image holds 2826439754 records: the 2826439545 that GBIF's map service reports as its total for Animalia (map data generated 2026-12-01T05:00Z) plus 209 records placed at latitude exactly -90, which the tiles carry one pixel row below the map and which are drawn here in the bottom row. Records at longitude exactly 180 (1184) are counted by GBIF's tiles in the first column, at longitude -180. The map service does not say which records it leaves out; its counts match the occurrence search restricted to records that are georeferenced, marked present rather than absent, and without geospatial issues (2826439609 at countAsOf, a later moment than the map data). totalRecords (2930655237) is every georeferenced animal record in the occurrence search at countAsOf, including the ones the map leaves out. These are occurrence records of every kind GBIF holds, not tracked individuals; the map service gives their year range as 1500 to 2026 and the occurrence search splits them by basisOfRecord into HUMAN_OBSERVATION 2607222501, PRESERVED_SPECIMEN 89994928, MATERIAL_SAMPLE 53818030, MACHINE_OBSERVATION 41180416, OCCURRENCE 14870368, OBSERVATION 12757725, FOSSIL_SPECIMEN 3482374, MATERIAL_CITATION 2452743, LIVING_SPECIMEN 660524. They show where people have recorded animals as much as where animals are.",
  "license": "Per record. GBIF's occurrence search reports these licences for the records the map draws (georeferenced, present, no geospatial issue): CC_BY_4_0 2180323852 records, CC_BY_NC_4_0 432157697 records, CC0_1_0 213958060 records. The map tile and capabilities responses carry no licence statement of their own.",
  "licenseRecordCounts": {
   "CC_BY_4_0": 2180323852,
@@ -1112,7 +1112,7 @@
   "searchLatMinus90ToLastRow": 212,
   "searchLatExactlyMinus90": 209
  },
- "fetchedAt": "2026-12-01T20:18:49Z",
+ "fetchedAt": "2026-12-01T20:19:50Z",
  "requests": 33,
  "cacheHits": 33
 }

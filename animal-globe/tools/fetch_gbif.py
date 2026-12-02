@@ -49,17 +49,26 @@ PAGE = 300               # GBIF maximum page size
 MAX_OFFSET = 100000      # GBIF refuses offset+limit beyond this
 FULL_MAX = 3000          # datasets up to this many records are paged completely
 FACET_MAX = 20000        # facetLimit used for organismId facets (paged with facetOffset beyond it)
-MONTH_REFINE_PAGES = 12  # a year group needing more pages than this is narrowed by month first
-DAY_REFINE_PAGES = 31    # a month group needing more pages than this is narrowed by day first
+MONTH_REFINE_PAGES = 12  # organisms that fit a page each: narrow by month when their last year needs more pages
+SINGLE_MAX = 30          # up to this many organisms with more than a page: find the last day one by one
 AGG_MARK = "(aggregated per 1-degree cell)"   # OBIS-SEAMAP summaries of restricted telemetry datasets
 MAX_DAY_PAGES = 34       # one organism on one day: give up beyond this many pages (reported)
 
-# Telemetry vocabulary (English, Spanish, French) used on dataset metadata.
+# Telemetry vocabulary looked for in a dataset's title, description, keywords and sampling protocols.
+# (Looser terms such as "satelital" were tried and dropped: they also match "satellite images" in survey datasets.)
 TRACK_RE = re.compile(
-    r"telemetr|t[ée]l[ée]m[ée]tri|biologg|bio-logg|satellite[- ]track|satellite[- ]tag|satellite transmit|satellite relay"
-    r"|satelital|gps[- ]track|gps[- ]tag|gps collar|gps logger|gps data logger|gps locations|\bargos\b|geolocator|\bgls\b"
+    r"telemetr|biologg|bio-logg|satellite[- ]track|satellite[- ]tag|satellite transmit|satellite relay"
+    r"|gps[- ]track|gps[- ]tag|gps collar|gps logger|gps data logger|gps locations|\bargos\b|geolocator|\bgls\b"
     r"|movebank|acoustic tag|acoustic track|acoustically tagged|\bptts?\b|radio[- ]?track|radio[- ]collar|animal tracking"
     r"|bird tracking|tracking data|transmitter|tracking tags|tag attachment|aggregated per 1-degree cell", re.I)
+
+# Hand-checked additions: satellite tagging datasets whose Spanish titles TRACK_RE and GBIF's category miss.
+MANUAL_INCLUDE = {
+    "f575f9e2": "Datos Satelitales de vertebrados marcados por FCA",
+    "e8f2d4c4": "Datos de marcaje satelital de Rhincodon typus (Tiburon ballena) en Galapagos, Ecuador",
+    "0fdb3b41": "Marcaje satelital de manta raya oceanica (Mobula birostris) en las aguas costeras de Ecuador",
+    "a20fc223": "Monitoreo satelital de condor andino (Vultur gryphus) en Ecuador",
+}
 
 # Hand-checked: matched TRACK_RE or GBIF's category, but are not telemetry of individuals.
 MANUAL_EXCLUDE = {
@@ -86,15 +95,39 @@ def log(*a):
 
 
 class Gbif:
-    """At most 4 requests in flight, throttled and cached through common.Http."""
+    """At most 4 requests in flight and 2.8 request starts per second, cached through common.Http.
+
+    Measured: GBIF keeps a token bucket per client (response header x-varnish-rli = tokens left, about 17
+    when idle). 3 requests per second leave it full; 5 per second empty it within 5 seconds, after which the
+    answer is HTTP 429 "Too many API requests have been detected from your client" with Retry-After: 3.
+    On a 429 every thread pauses for a few seconds.
+    """
 
     def __init__(self):
-        self.http = Http("gbif", min_interval=0.11, timeout=120, retries=6)
+        self.http = Http("gbif", min_interval=0.36, timeout=120, retries=1)
         self.sem = threading.BoundedSemaphore(4)
+        self.pause_until = 0.0
+        self.throttled = 0
 
     def get(self, url, params=None):
-        with self.sem:
-            return self.http.get(url, params)
+        last = None
+        for attempt in range(12):
+            wait = self.pause_until - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            with self.sem:
+                try:
+                    return self.http.get(url, params)
+                except HttpError as e:
+                    last = e
+                    if e.status == 429:
+                        self.throttled += 1
+                        self.pause_until = max(self.pause_until, time.time() + 4 + 2 * attempt)
+                    elif e.status in (0, 500, 502, 503, 504):
+                        time.sleep(min(60, 2 ** attempt * 2))
+                    else:
+                        raise
+        raise last
 
     def post_json(self, url, body):
         """Cached POST (only used for the predicate search, which has no GET form)."""
@@ -179,12 +212,17 @@ def discover():
                 "protocols": protos, "inCategory": "Tracking" in (meta.get("category") or []),
                 "keywordHit": bool(TRACK_RE.search(html.unescape(text))),
             }
-    included, excluded_manual = [], []
+    included, excluded_manual, excluded_agg = [], [], []
     for k, x in info.items():
-        if not (x["inCategory"] or x["keywordHit"]):
+        if not (x["inCategory"] or x["keywordHit"] or k[:8] in MANUAL_INCLUDE):
             continue
         if k[:8] in MANUAL_EXCLUDE:
             excluded_manual.append(k)
+            continue
+        if AGG_MARK in (x["meta"].get("title") or ""):
+            # Not individual fixes: one record is a 1-degree cell plus a time interval for a species, organismID
+            # lists every animal seen in it, and GBIF often reduces the interval to a year or drops it.
+            excluded_agg.append(k)
             continue
         included.append(k)
     # GBIF sometimes registers the same resource twice (same DOI, same title, same counts): keep one.
@@ -200,7 +238,10 @@ def discover():
     cat_no_org = {k: v for k, v in cat.items() if k not in org_ds}
     log(f"discovery: {len(included)} tracking datasets kept, {len(dups)} duplicate registrations merged, "
         f"{len(excluded_manual)} excluded by hand, {len(cat_no_org)} 'Tracking' datasets have no organismId")
+    log(f"discovery: {len(excluded_agg)} OBIS-SEAMAP '{AGG_MARK}' datasets excluded "
+        f"({sum(info[k]['total'] for k in excluded_agg)} records)")
     return included, info, {"dups": dups, "excludedManual": excluded_manual, "catNoOrg": cat_no_org,
+                            "excludedAgg": excluded_agg, "excludedAggRecords": sum(info[k]["total"] for k in excluded_agg),
                             "orgDatasets": len(org_ds), "orgRecords": d["count"]}
 
 
@@ -240,10 +281,7 @@ def parse_event_date(s):
 class Collector:
     """Groups occurrence records by verbatim organismID and keeps what the output needs."""
 
-    def __init__(self, aggregated=False):
-        # aggregated: OBIS-SEAMAP "(aggregated per 1-degree cell)" datasets, where one record is a cell and a
-        # time interval and organismID lists every animal seen in it, separated by ";" (individualCount = their number)
-        self.aggregated = aggregated
+    def __init__(self):
         self.by_org = {}
         self.skipped = {"noOrganismId": 0, "noDayPreciseDate": 0, "badCoordinate": 0, "geoIssue": 0, "future": 0}
         self.records = 0
@@ -280,18 +318,10 @@ class Collector:
         if pt[0] > self.now:
             self.skipped["future"] += 1
             return
-        ids = [org]
-        if self.aggregated:
-            ids = [x.strip() for x in org.split(";") if x.strip()]
-        for one in ids:
-            self._add_fix(one, o, key, lat, lon, pt, shared=len(ids) > 1)
-
-    def _add_fix(self, org, o, key, lat, lon, pt, shared):
         e = self.by_org.setdefault(org, {"fixes": [], "best": None})
         e["fixes"].append((pt[0], key, lon, lat))
         if e["best"] is None or (pt[0], key) > (e["best"]["t"], e["best"]["key"]):
             e["best"] = {
-                "shared": shared,
                 "t": pt[0], "key": key, "lat": lat, "lon": lon, "prec": pt[1],
                 "sci": o.get("scientificName"), "species": o.get("species"), "rank": o.get("taxonRank"),
                 "taxonKey": o.get("taxonKey"), "acc": o.get("coordinateUncertaintyInMeters"),
@@ -305,20 +335,10 @@ class Collector:
         lower = {}
         for org in self.by_org:
             lower.setdefault(org.lower(), []).append(org)
-        self.ambiguous = 0
         for org, e in self.by_org.items():
             fixes = sorted(e["fixes"])
             b = dict(e["best"])
             b["individual"] = org
-            if self.aggregated:
-                # cells and intervals are not fixes: no track, no count. If the newest cell record lists several
-                # animals, its interval end cannot be attributed to this one: the animal is left out and counted.
-                if b["shared"]:
-                    self.ambiguous += 1
-                    continue
-                b["track"] = [[b["lon"], b["lat"], b["t"]]]
-                out.append(b)
-                continue
             b["track"] = [[f[2], f[3], f[0]] for f in fixes[-40:]]
             if complete:
                 b["n"] = len(fixes)
@@ -389,16 +409,19 @@ def est_pages(group):
     return math.ceil(sum(group.values()) / PAGE) + sum(1 for c in group.values() if c > PAGE)
 
 
-def process_full(ds, aggregated=False):
-    col = Collector(aggregated)
+def process_full(ds):
+    col = Collector()
     count, complete = fetch_pages(qbase(ds), col)
-    animals = col.animals(complete)
-    return {"mode": "full", "animals": animals, "skipped": col.skipped, "recordsRead": col.records,
-            "recordsInQuery": count, "organismsListed": None, "unresolved": [], "aggregated": aggregated,
-            "aggregatedAmbiguous": col.ambiguous, "aggregatedIds": len(col.by_org) if aggregated else 0}
+    return {"mode": "full", "animals": col.animals(complete), "skipped": col.skipped, "recordsRead": col.records,
+            "recordsInQuery": count, "organismsListed": None, "unresolved": []}
 
 
 def process_hier(ds, years):
+    """Latest fix per organism without reading the whole dataset.
+
+    Facet requests are about three times cheaper than record pages, so an organism's last period is narrowed
+    (year, then month or day) until its records fit one page, alone or packed together with other organisms.
+    """
     base = qbase(ds)
     orgs = facet_org(base)
     this_year, this_month = datetime.now(timezone.utc).year, datetime.now(timezone.utc).month
@@ -413,58 +436,91 @@ def process_hier(ds, years):
     undated = sorted(set(orgs) - set(last))
     col = Collector()
     jobs, unresolved = [], []          # jobs: (time filter, [organism keys], max_pages)
+    single = []                        # (time filter, organism key, facet name): find the last day per organism
     by_year = {}
     for k, (y, c) in last.items():
         by_year.setdefault(y, {})[k] = c
     for y, grp in by_year.items():
-        if est_pages(grp) <= MONTH_REFINE_PAGES:
-            jobs += [({"year": y}, b, None) for b in batches(grp)]
+        direct = {k: c for k, c in grp.items() if c <= PAGE}
+        big = {k: c for k, c in grp.items() if c > PAGE}
+        by_month_needed = {}
+        if sum(direct.values()) / PAGE > MONTH_REFINE_PAGES:
+            by_month_needed.update(direct)
+            direct = {}
+        if len(big) > SINGLE_MAX:
+            by_month_needed.update(big)
+            big = {}
+        jobs += [({"year": y}, b, None) for b in batches(direct)]
+        single += [({"year": y}, k, "startDayOfYear") for k in big]
+        if not by_month_needed:
             continue
         lastm = {}
         for m in range(this_month if y == this_year else 12, 0, -1):
             f = facet_org({**base, "year": y, "month": m})
-            for k in grp:
+            for k in by_month_needed:
                 if k in f and k not in lastm:
                     lastm[k] = (m, f[k])
-            if len(lastm) == len(grp):
+            if len(lastm) == len(by_month_needed):
                 break
-        unresolved += [k for k in grp if k not in lastm]   # dated to a year only
+        unresolved += [k for k in by_month_needed if k not in lastm]   # dated to a year only
         by_month = {}
         for k, (m, c) in lastm.items():
             by_month.setdefault(m, {})[k] = c
         for m, grp2 in by_month.items():
-            if est_pages(grp2) <= DAY_REFINE_PAGES:
-                jobs += [({"year": y, "month": m}, b, None) for b in batches(grp2)]
+            direct2 = {k: c for k, c in grp2.items() if c <= PAGE}
+            big2 = {k: c for k, c in grp2.items() if c > PAGE}
+            jobs += [({"year": y, "month": m}, b, None) for b in batches(direct2)]
+            if len(big2) <= SINGLE_MAX:
+                single += [({"year": y, "month": m}, k, "day") for k in big2]
                 continue
             lastd = {}
             for dd in range(31, 0, -1):
                 f = facet_org({**base, "year": y, "month": m, "day": dd})
-                for k in grp2:
+                for k in big2:
                     if k in f and k not in lastd:
                         lastd[k] = (dd, f[k])
-                if len(lastd) == len(grp2):
+                if len(lastd) == len(big2):
                     break
-            unresolved += [k for k in grp2 if k not in lastd]
+            unresolved += [k for k in big2 if k not in lastd]
             by_day = {}
             for k, (dd, c) in lastd.items():
                 by_day.setdefault(dd, {})[k] = c
             for dd, grp3 in by_day.items():
                 jobs += [({"year": y, "month": m, "day": dd}, b, MAX_DAY_PAGES) for b in batches(grp3)]
 
+    def last_day(task):
+        tf, k, facet = task
+        d = G.get(SEARCH, {**base, **tf, "organismId": k, "limit": 0, "facet": facet, "facetLimit": 400})
+        counts = d["facets"][0]["counts"] if d.get("facets") else []
+        if not counts:
+            return task, None
+        best = max(counts, key=lambda c: int(c["name"]))
+        return task, (int(best["name"]), best["count"])
+
+    day_groups = {}
+    for (tf, k, facet), res in POOL.map(last_day, single):
+        if res is None:
+            unresolved.append(k)
+            continue
+        key = tuple(sorted({**tf, facet: res[0]}.items()))
+        day_groups.setdefault(key, {})[k] = res[1]
+    for key, grp in day_groups.items():
+        jobs += [(dict(key), b, MAX_DAY_PAGES) for b in batches(grp)]
+
     def run(job):
         tf, keys, max_pages = job
         count, complete = fetch_pages({**base, **tf, "organismId": keys}, col, max_pages, parallel=False)
         return keys if not complete else []
 
-    for bad in POOL.map(run, jobs):
-        unresolved += bad
+    for bad_keys in POOL.map(run, jobs):
+        unresolved += bad_keys
     got = {o.lower() for o in col.by_org}
-    missing = sorted(k for k in last if k not in got and k not in unresolved)
     bad = set(unresolved)
+    missing = sorted(k for k in last if k not in got and k not in bad)
     animals = [a for a in col.animals(False, orgs) if a["individual"].lower() not in bad]
     return {"mode": "facets", "animals": animals, "skipped": col.skipped, "recordsRead": col.records,
             "recordsInQuery": None, "organismsListed": len(orgs), "undatedOrganisms": len(undated),
-            "unresolved": sorted(set(unresolved)), "listedButNoValidFix": len(missing)}
+            "unresolved": sorted(bad), "listedButNoValidFix": len(missing)}
 
 
 def result_path(ds):
@@ -477,9 +533,8 @@ def process_dataset(ds, x):
         return json.loads(gzip.decompress(p.read_bytes()))
     t0 = time.time()
     r0 = G.http.requests
-    aggregated = AGG_MARK in (x["meta"].get("title") or "")
-    if x["total"] <= FULL_MAX or aggregated:
-        res = process_full(ds, aggregated)
+    if x["total"] <= FULL_MAX:
+        res = process_full(ds)
     else:
         years = x["years"]
         if x["yearFacetFull"]:   # the discovery facet was cut at 60 years: read the full list
@@ -503,8 +558,8 @@ def method_from_protocol(proto, bor):
     if not isinstance(proto, str) or not proto.strip():
         return None
     s = proto.lower()
-    if re.search(r"tag attachment|tracking tags|^capture$|tomahawk", s):
-        return "other"            # the tagging / release event recorded by people, not a telemetry fix
+    if re.search(r"tag attachment|tracking tags|^(capture|recapture|release|surgery)$|tomahawk", s):
+        return "other"            # the tagging / capture / release event recorded by people, not a telemetry fix
     if "acoustic" in s:
         return "acoustic"
     if re.search(r"\bgps\b|device type= ?gps", s):
@@ -520,12 +575,7 @@ def method_from_protocol(proto, bor):
     return None
 
 
-def method_from_dataset(meta):
-    """Method named by the dataset's own title, description, keywords or sampling description."""
-    kw = " ".join(x for kc in meta.get("keywordCollections") or [] for x in (kc.get("keywords") or []) if x)
-    text = html.unescape(re.sub(r"<[^>]+>", " ", " \n ".join([
-        meta.get("title") or "", meta.get("description") or "", kw,
-        json.dumps(meta.get("samplingDescription") or "", ensure_ascii=False)]))).lower()
+def _methods_in(text):
     found = set()
     if re.search(r"\bgps\b|global positioning", text):
         found.add("gps")
@@ -535,16 +585,32 @@ def method_from_dataset(meta):
         found.add("geolocator")
     if re.search(r"acoustic (telemetry|tag|track|receiver|transmitter|detection|array)|acoustically tagged", text):
         found.add("acoustic")
-    if re.search(r"radio[- ]?(telemetry|track|collar|tag|transmit)|\bvhf\b", text):
+    if re.search(r"radio[- ]?(telemetry|tracking|tracked|collar)|\bvhf\b", text):
         found.add("radio")
     sat = bool(re.search(r"satellit|satelital|sat[ée]lite|\bptts?\b|platform transmitter", text))
-    if len(found) == 1:
+    if len(found) == 1 and not (found == {"radio"} and sat):
         return next(iter(found))
     if found and found <= {"gps", "argos"}:
-        return "satellite"        # a satellite tag, but the dataset does not say which fix type a record is
+        return "satellite"        # a satellite tag, but the text does not say which kind of fix a record is
     if not found and sat:
         return "satellite"
     return "unknown"
+
+
+def method_from_dataset(meta):
+    """Method named by the dataset itself: its title first, otherwise title + description + keywords +
+    sampling description. 'unknown' when it names none, or several that cannot be reconciled."""
+    title = (meta.get("title") or "").lower()
+    m = _methods_in(title)
+    if m != "unknown":
+        return m
+    # "Radio transmitters" is a generic catalogue keyword on every OBIS-SEAMAP telemetry dataset: ignore it
+    kw = " ; ".join(x for kc in meta.get("keywordCollections") or [] for x in (kc.get("keywords") or [])
+                    if x and x.strip().lower() != "radio transmitters")
+    text = html.unescape(re.sub(r"<[^>]+>", " ", " \n ".join([
+        title, meta.get("description") or "", kw,
+        json.dumps(meta.get("samplingDescription") or "", ensure_ascii=False)]))).lower()
+    return _methods_in(text)
 
 
 def aliases_for(k, meta, extra_gbif=()):
@@ -603,8 +669,6 @@ def assemble(included, info, disc, results, order):
         stats["unresolved"] += len(res.get("unresolved") or [])
         stats["listedButNoValidFix"] += res.get("listedButNoValidFix") or 0
         stats["recordsRead"] += res["recordsRead"]
-        stats["aggregatedAmbiguous"] = stats.get("aggregatedAmbiguous", 0) + (res.get("aggregatedAmbiguous") or 0)
-        stats["aggregatedIds"] = stats.get("aggregatedIds", 0) + (res.get("aggregatedIds") or 0)
         if not res["animals"]:
             continue
         lic = meta.get("license")
@@ -627,10 +691,8 @@ def assemble(included, info, disc, results, order):
                 a["tPrecision"] = "date"
             if b.get("tFirst") is not None:
                 a["tFirst"] = b["tFirst"]
-            if b.get("n") and not res.get("aggregated"):
+            if b.get("n"):
                 a["n"] = b["n"]
-            if b.get("tFirst") is not None and res.get("aggregated"):
-                del a["tFirst"]
             a["track"] = b["track"]
             for src, dst in (("vern", "common"), ("rank", "taxonRank"), ("sex", "sex"), ("lifeStage", "lifeStage"),
                              ("species", "species")):
@@ -659,8 +721,6 @@ def assemble(included, info, disc, results, order):
 
     cat_no_org = disc["catNoOrg"]
     cno_recs = sum((v.get("recordCount") or 0) for v in cat_no_org.values())
-    agg = [k for k in datasets if AGG_MARK in datasets[k]["name"]]
-    agg_animals = sum(1 for a in animals if a["dataset"] in set(agg))
     methods = {}
     for a in animals:
         methods[a["method"]] = methods.get(a["method"], 0) + 1
@@ -683,11 +743,10 @@ def assemble(included, info, disc, results, order):
         f"day could not be narrowed down; {stats['listedButNoValidFix']:,} organismIDs whose last-period records were all unusable. "
         f"{len(cat_no_org)} further datasets that GBIF categorises as 'Tracking' ({cno_recs:,} records) carry no organismID, so their "
         f"individuals cannot be told apart and they are not included (GBIF's category is keyword-based and also contains non-telemetry datasets). "
-        f"Positions: {agg_animals:,} animals in {len(agg)} OBIS-SEAMAP datasets exist on GBIF only as telemetry aggregated per 1-degree cell "
-        f"(one record is a cell and a time interval, listing the animals seen in it): their lat/lon is the centre of the cell the animal was "
-        f"last recorded in (accM 111,319 m as GBIF states it), t is the end of that record's interval, and no track or record count is given. "
-        f"{stats.get('aggregatedAmbiguous', 0):,} further animals of those datasets are left out because their newest cell record lists several "
-        f"animals, so its time cannot be attributed to one of them. "
+        f"Also not included: {len(disc['excludedAgg'])} OBIS-SEAMAP datasets titled '{AGG_MARK}' ({disc['excludedAggRecords']:,} records). "
+        f"They are summaries of restricted telemetry datasets, not fixes: one record is a 1-degree cell and a time interval for a species, "
+        f"its organismID lists every animal seen in the cell, and GBIF often reduces the interval to a year, so neither a position nor a time "
+        f"of an individual's last fix can be read from them. "
         f"Many publishers thin their data before sending it to GBIF (for example the first position per hour), so the latest record on GBIF "
         f"can be older than the latest fix on the original platform. Acoustic telemetry positions are the receiver's. "
         f"Times without a zone designator are read as UTC, as GBIF indexes them. 'sci' is GBIF's interpreted scientificName; "
@@ -703,7 +762,8 @@ def assemble(included, info, disc, results, order):
     report = {
         "included": len(included), "done": len(done), "datasetsWithAnimals": len(datasets), "animals": len(animals),
         "notReached": nr, "notReachedOrganismIds": nr_orgs, "notReachedRecords": nr_recs, "stats": stats, "methods": methods,
-        "aggDatasets": len(agg), "aggAnimals": agg_animals, "catNoOrg": len(cat_no_org), "catNoOrgRecords": cno_recs,
+        "excludedAgg": len(disc["excludedAgg"]), "excludedAggRecords": disc["excludedAggRecords"],
+        "catNoOrg": len(cat_no_org), "catNoOrgRecords": cno_recs,
         "dups": disc["dups"], "excludedManual": disc["excludedManual"], "orgDatasets": disc["orgDatasets"],
         "orgRecords": disc["orgRecords"], "requests": G.http.requests, "cacheHits": G.http.cache_hits,
         "movebankAliases": sum(1 for d in datasets.values() if any(a.startswith("movebank:") for a in d["aliases"])),
@@ -720,6 +780,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--budget-min", type=float, default=9.0, help="stop starting new datasets after this many minutes")
     ap.add_argument("--assemble-only", action="store_true")
+    ap.add_argument("--skip-small", action="store_true", help="do not read the small datasets (testing)")
     ap.add_argument("--only", help="comma-separated dataset key prefixes (testing)")
     args = ap.parse_args()
     t0 = time.time()
@@ -737,31 +798,43 @@ def main():
     todo = [k for k in order if k not in results]
     log(f"{len(results)} datasets already done, {len(todo)} to do")
     if not args.assemble_only and todo:
-        deadline = t0 + args.budget_min * 60
+        # Phase 1: datasets that need facet narrowing, newest first, until the time budget is used.
+        # Phase 2: the small datasets, all of them: reading one completely costs about as many requests
+        #          (1.9 on average) as merely counting the organisms it would otherwise be reported missing.
+        big = [k for k in todo if info[k]["total"] > FULL_MAX]
+        small = [k for k in todo if info[k]["total"] <= FULL_MAX]
         lock = threading.Lock()
-        it = iter(todo)
 
-        def worker():
-            while True:
-                with lock:
-                    if time.time() > deadline:
-                        return
-                    k = next(it, None)
-                if k is None:
-                    return
-                try:
-                    r = process_dataset(k, info[k])
+        def run_phase(keys, deadline):
+            it = iter(keys)
+
+            def worker():
+                while True:
                     with lock:
-                        results[k] = r
-                except Exception as e:  # keep going; the dataset stays "not reached"
-                    log(f"  FAILED {k}: {e!r}")
+                        if deadline is not None and time.time() > deadline:
+                            return
+                        k = next(it, None)
+                    if k is None:
+                        return
+                    try:
+                        r = process_dataset(k, info[k])
+                        with lock:
+                            results[k] = r
+                    except Exception as e:  # keep going; the dataset stays "not reached"
+                        log(f"  FAILED {k}: {e!r}"[:300])
 
-        threads = [threading.Thread(target=worker) for _ in range(4)]
-        for th in threads:
-            th.start()
-        for th in threads:
-            th.join()
-        log(f"fetch phase: {time.time() - t0:.0f}s, {G.http.requests} requests, {G.http.cache_hits} cache hits")
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+
+        run_phase(big, t0 + args.budget_min * 60)
+        log(f"phase 1 (facet-narrowed datasets) ended after {time.time() - t0:.0f}s")
+        if not args.skip_small:
+            run_phase(small, None)
+        log(f"fetch phase: {time.time() - t0:.0f}s, {G.http.requests} requests, {G.http.cache_hits} cache hits, "
+            f"{G.throttled} HTTP 429 answers")
     rep = assemble(included, info, disc, results, order)
     log(json.dumps({k: v for k, v in rep.items() if k not in ("notReached", "dups", "catNoOrgTop")}, ensure_ascii=False))
 
