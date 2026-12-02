@@ -988,9 +988,10 @@ def main():
     n_birds = len(birds)
     old_shown = sum(S["ac_old_emitted"].values())
     not_read = S["ac_old_window_empty"] + S["ac_old_valid_not_found"] + S["ac_old_unsafe_id"] + S["ac_old_no_dates"]
-    licence_terms = f"Fees '{fees or 'none stated'}', AccessConstraints '{access}'"
+    quote = lambda v: f"'{v}'" if v else "left empty"
+    licence_terms = f"WFS Fees {quote(fees)}, AccessConstraints {quote(access)}"
     if wms_terms:
-        licence_terms += "; WMS " + "; ".join(f"Fees '{f}', AccessConstraints '{a}'" for f, a in wms_terms)
+        licence_terms += "; WMS " + "; ".join(f"Fees {quote(f)}, AccessConstraints {quote(a)}" for f, a in wms_terms)
     notes = (
         f"Source: WFS layers of the AODN GeoServer (geoserver-123.aodn.org.au, workspace imos), read on {fetched_at[:10]}. "
         f"{len(animals)} animals: {len(sat)} satellite-tagged seals and turtles, {len(nt)} Northern Territory turtles, "
@@ -1038,8 +1039,8 @@ def main():
         "The day of each animal's last detection was read from the map layer and that day's detections from the "
         "49.6-million-row data layer; the newest detection with Detection_QC 1 or 2 (valid or likely valid, as this quality "
         "control was published by Hoenner et al. 2018; the layer itself does not define the codes) gives the receiver's full "
-        f"coordinates and the time; n is the number of such detections. {S['ac_old_release_only']} animals whose detections are "
-        "all flagged 3 or 4 are placed at their release position and time instead (method 'release'). "
+        f"coordinates and the time; n is the number of such detections. {S['ac_old_emitted']['release']} animals whose detections "
+        "are all flagged 3 or 4 are shown at their release position and time instead (method 'release'). "
         f"Not placed: {S['ac_old_no_valid_record']} with no valid detection and no valid release record and {not_read} whose "
         "newest valid detection could not be determined"
         + (f" ({skipped} day requests were skipped for the time budget and {failed} failed; re-running the fetcher continues)" if skipped or failed else "")

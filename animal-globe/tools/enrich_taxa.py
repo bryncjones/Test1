@@ -48,6 +48,11 @@ Rules. They err on the side of saying nothing:
    An empty answer means GBIF has none.
 5. A name that GBIF places outside kingdom Animalia keeps that kingdom here; build.py leaves
    such records out.
+6. A record with only a common name ("common:Southern elephant seal") is looked up with
+   /v1/species/search?qField=VERNACULAR in the backbone. It gets a species only when exactly one
+   accepted animal species carries that exact English name (match "VERNACULAR"). When several do
+   ("Australian Sea Lion" is listed under two species), or none does ("penguin"), no species is
+   given; the group is still set when every candidate falls in the same group.
 """
 import argparse
 import json
@@ -61,6 +66,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from common import SRC_DIR, Http, HttpError, now_iso  # noqa: E402
 
 API = "https://api.gbif.org/v1/species"
+BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"   # datasetKey of the GBIF backbone taxonomy
 FISH_CLASSES = {"Petromyzonti", "Myxini", "Coelacanthi", "Dipneusti", "Actinopterygii", "Cephalaspidomorphi",
                 "Sarcopterygii", "Teleostei", "Cladistii", "Chondrostei", "Holostei"}
 REPTILE_CLASSES = {"Squamata", "Crocodylia", "Sphenodontia", "Reptilia"}
@@ -145,7 +151,7 @@ def resolve(h, key, english_common, record_common):
            "order": None, "family": None, "genus": None, "rank": None, "iucn": None, "gbifKey": None,
            "match": "NONE", "confidence": None, "status": None}
     if key.startswith("common:"):
-        return out               # a bare common name is not looked up: several animals can share one
+        return resolve_common(h, " ".join(key[7:].split()), out)
     name = " ".join(key.split())
     if len(name) < 3:
         return out
@@ -183,6 +189,38 @@ def resolve(h, key, english_common, record_common):
     if (mt == "HIGHERRANK" and (genus_same or m.get("rank") not in ("GENUS", "SPECIES"))) or (mt == "FUZZY" and genus_same):
         out.update(cls, rank=None, status=None)
         out["group"] = group_of(out)
+    return out
+
+
+def resolve_common(h, label, out):
+    """Rule 6: a species only when exactly one accepted animal species carries this exact English name."""
+    out["common"] = label
+    if len(label) < 3:
+        return out
+    r = h.get(f"{API}/search", {"q": label, "qField": "VERNACULAR", "datasetKey": BACKBONE, "rank": "SPECIES",
+                                "status": "ACCEPTED", "limit": 100})
+    rows = [x for x in r.get("results", []) if x.get("kingdom") == "Animalia"]
+    want = label.lower()
+    exact = [x for x in rows if want in {" ".join(str(v.get("vernacularName", "")).split()).lower()
+                                         for v in x.get("vernacularNames", []) if v.get("language") == "eng"}]
+    fields = ("kingdom", "phylum", "class", "order", "family", "genus")
+    if len(exact) == 1 and exact[0].get("canonicalName"):
+        x = exact[0]
+        out.update({k: x.get(k) for k in fields}, sci=x["canonicalName"], gbifKey=x["key"], rank="SPECIES",
+                   status="ACCEPTED", match="VERNACULAR")
+        out["group"] = group_of(out)
+        out["iucn"] = red_list(h, x["key"])
+        return out
+    pool = exact or (rows if r.get("endOfRecords", True) else [])
+    groups = {group_of({k: x.get(k) for k in fields}) for x in pool}
+    if len(groups) == 1:
+        out["group"] = groups.pop()          # every candidate is the same kind of animal, so the group is certain
+        for k in fields:                     # keep the ranks all candidates share, down to where they diverge
+            vals = {x.get(k) for x in pool}
+            if len(vals) != 1:
+                break
+            out[k] = vals.pop()
+    out["match"] = "VERNACULAR_AMBIGUOUS" if len(exact) > 1 else "NONE"
     return out
 
 

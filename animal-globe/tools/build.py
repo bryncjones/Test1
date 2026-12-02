@@ -13,6 +13,7 @@ Writes  data/index.json          sources, taxa, totals
 Nothing is fetched here and nothing is invented: this only reshapes, de-duplicates and joins.
 """
 import json
+import math
 import pathlib
 import shutil
 import sys
@@ -94,6 +95,20 @@ def binomial(name):
     return " ".join((name or "").lower().split()[:2])
 
 
+def km_between(a, b):
+    """Great-circle distance in km between two records (haversine, mean Earth radius 6371.0088 km)."""
+    la1, lo1, la2, lo2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371.0088 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def ident_of(a):
+    """The animal's identifier for matching across platforms: case and outer spaces ignored, and a Darwin Core
+    catalogue URN ('urn:catalog:otn:DAL:GBT:GBT-1234') reduced to its last part ('gbt-1234')."""
+    s = a["individual"].strip().casefold()
+    return s.rsplit(":", 1)[1] if s.startswith("urn:catalog:") and ":" in s[12:] else s
+
+
 def dedupe(sources):
     """Drop copies of the same tagged individual published on more than one platform.
 
@@ -101,15 +116,22 @@ def dedupe(sources):
             study id, a network collection code, with or without its node prefix) or carry the same title. Inside one such dataset, two records are
             the same animal when their owner-given identifiers are equal, ignoring case and surrounding spaces.
     Rule 2. Whatever the dataset, two records on different platforms are the same animal when the identifier, the
-            species and the position (to 4 decimals, about 11 m) are all equal.
+            species and the position (to 4 decimals, about 11 m) are all equal; or when the identifier (six
+            characters or more) and the species are equal and the two positions lie within 500 km. The second form
+            catches a study whose copies carry different titles and no shared code; the distance guards against two
+            unrelated animals that happen to share a tag code.
     Rule 3. Inside one platform, two records in different datasets are the same record when the identifier, the
             species, the position and the time of the fix are all equal (a dataset registered twice, or a project
             copy next to a network copy). The first is kept.
     For rules 1 and 2 the copy with the newest fix is kept; on a tie, the platform closer to the data owner
     (PRIORITY). Sightings are never merged.
-    Returns (set of (source, index) to drop, {(source, index): [other platforms]}, pair counts).
+    When the copy that is kept has no species name and a dropped copy has one, the name is carried over.
+    Returns (set of (source, index) to drop, {(source, index): [other platforms]}, pair counts,
+             {(source, index): (platform, sci, common)} names carried over).
     """
     order = {k: i for i, k in enumerate(PRIORITY)}
+    animals_of = {p["source"]: p["animals"] for p in sources}
+    borrowed = {}
     tele = [p for p in sources if p["kind"] == "telemetry"]
     uf = UnionFind()
     for p in tele:
@@ -130,34 +152,53 @@ def dedupe(sources):
             if len({m[0] for m in members}) < 2:
                 continue
             keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+            kept = animals_of[keep[0]][keep[1]]
             for m in members:
                 if m[0] == keep[0]:
                     continue
                 drop.add((m[0], m[1]))
                 also[(keep[0], keep[1])].append(m[0])
                 pairs[f"{m[0]} copy of {keep[0]} ({rule})"] += 1
+                other = animals_of[m[0]][m[1]]
+                if not kept.get("sci") and other.get("sci") and (keep[0], keep[1]) not in borrowed:
+                    borrowed[(keep[0], keep[1])] = (m[0], other["sci"], other.get("common"))
 
     by_dataset, by_place = defaultdict(list), defaultdict(list)
     for p in tele:
         for i, a in enumerate(p["animals"]):
-            ident = a["individual"].strip().casefold()
+            ident = ident_of(a)
             by_dataset[(uf.find(("ds", p["source"], a["dataset"])), ident)].append((p["source"], i, a["t"]))
             if a.get("sci"):
                 by_place[(ident, binomial(a["sci"]), round(a["lat"], 4), round(a["lon"], 4))].append((p["source"], i, a["t"]))
     settle(by_dataset, "same dataset and ID")
     settle(by_place, "same ID, species and position")
+    by_name = defaultdict(list)
+    for p in tele:
+        for i, a in enumerate(p["animals"]):
+            if (p["source"], i) not in drop and a.get("sci") and len(ident_of(a)) >= 6:
+                by_name[(ident_of(a), binomial(a["sci"]))].append((p["source"], i, a["t"]))
+    near = {}
+    for key, members in by_name.items():
+        if len({m[0] for m in members}) < 2:
+            continue
+        keep = min(members, key=lambda m: (-m[2], order.get(m[0], 99)))
+        k = animals_of[keep[0]][keep[1]]
+        close = [m for m in members if m is keep or km_between(k, animals_of[m[0]][m[1]]) <= 500]
+        if len({m[0] for m in close}) > 1:
+            near[key] = close
+    settle(near, "same ID and species, within 500 km")
     for p in tele:                                   # rule 3
         seen = {}
         for i, a in enumerate(p["animals"]):
             if (p["source"], i) in drop or not a.get("sci"):
                 continue
-            key = (a["individual"].strip().casefold(), binomial(a["sci"]), round(a["lat"], 4), round(a["lon"], 4), a["t"])
+            key = (ident_of(a), binomial(a["sci"]), round(a["lat"], 4), round(a["lon"], 4), a["t"])
             if key in seen and seen[key] != a["dataset"]:
                 drop.add((p["source"], i))
                 pairs[f"{p['source']} record listed in two {p['source']} datasets"] += 1
             else:
                 seen.setdefault(key, a["dataset"])
-    return drop, also, pairs
+    return drop, also, pairs, borrowed
 
 
 def main():
@@ -172,7 +213,7 @@ def main():
     if not resolved:
         print("note: data/src/_taxa.json is missing, so common names, groups and Red List status will be blank")
 
-    drop, also, pairs = dedupe(sources)
+    drop, also, pairs, borrowed = dedupe(sources)
 
     # Common names the platforms themselves supplied, used only when the resolver has none.
     source_common = defaultdict(Counter)
@@ -236,12 +277,16 @@ def main():
         key = p["source"]
         ds_ids, ds_index = [], {}
         cols = {c: [] for c in ("ds", "tx", "name", "lat", "lon", "t", "t0", "n", "m", "acc", "tp")}
-        sparse = {c: {} for c in ("url", "also", "credit", "sex", "stage", "as")}
+        sparse = {c: {} for c in ("url", "also", "credit", "sex", "stage", "as", "nameFrom", "asCommon")}
         tracks, dropped_dupe, dropped_kingdom = {}, 0, 0
         for i, a in enumerate(p["animals"]):
             if (key, i) in drop:
                 dropped_dupe += 1
                 continue
+            name_from = None
+            if (key, i) in borrowed:      # this copy has no species name; the same animal's copy elsewhere has one
+                name_from, sci, common = borrowed[(key, i)]
+                a = {**a, "sci": sci, **({"common": common} if common else {})}
             r = resolved.get(taxon_key(a) or "", {})
             if r.get("kingdom") and r["kingdom"] != "Animalia":
                 dropped_kingdom += 1  # the resolver says this name is not an animal
@@ -255,6 +300,10 @@ def main():
             cols["tx"].append(tx)
             if named_differently(a, taxa[tx]):
                 sparse["as"][j] = a["sci"]
+            if name_from:
+                sparse["nameFrom"][j] = name_from
+            elif not a.get("sci") and a.get("common") and taxa[tx]["sci"]:
+                sparse["asCommon"][j] = a["common"]      # the platform gave only this common name
             cols["name"].append(a["individual"])
             cols["lat"].append(a["lat"])
             cols["lon"].append(a["lon"])
@@ -336,6 +385,7 @@ def main():
         "version": 1, "generatedAt": now_iso(), "groups": GROUPS, "methods": METHOD_LIST,
         "totals": {**totals, "taxa": len(taxa)}, "copiesMerged": dict(pairs),
         "sources": index_sources, "taxa": taxa, "density": density,
+        "platformNames": {p["source"]: p["sourceName"] for p in sources},
     }
     (DATA / "index.json").write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"index.json: {totals['animals']} animals, {len(taxa)} taxa, copies merged: {dict(pairs) or 'none'}")

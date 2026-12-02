@@ -7,6 +7,7 @@ A globe of animals that carry tracking tags, drawn at the last position each ope
 ## What it shows, and what it does not
 
 - **One dot is one tagged animal** at the newest position its platform will hand over without a login. Many tags stopped reporting years ago, so a dot is where that animal was last recorded, not where it is now. A white rim marks a fix from the last 30 days.
+- **A dot is where the tag reported from.** A tag can be shed, recovered or keep transmitting after its animal has died, and an acoustic receiver can mistake noise or another tag for a tag's code. Platforms do not always flag this, so a few dots will be a tag rather than an animal, or a false detection. Records are shown as published.
 - **This is a snapshot**, not a live feed. The date is shown in the panel. Re-run the tools below to refresh it.
 - **It is far from every tagged animal on Earth.** Most tracking data is not public. Movebank, for example, lists only its fully public studies to anonymous users.
 - **Open rings are sightings** from iNaturalist: a recent sample of research-grade observations, not tagged animals.

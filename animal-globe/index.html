@@ -360,7 +360,7 @@ const METHOD_INFO = {
   gps: ['GPS tag', 'A GPS receiver on the animal recorded this fix.'],
   argos: ['Argos satellite tag', 'The Argos system worked this position out from the tag’s radio signal.'],
   geolocator: ['Light-level geolocator', 'Estimated from the timing of daylight. This is a coarse position.'],
-  acoustic: ['Acoustic tag', 'This is the position of the underwater receiver that heard the tag, not of the animal itself.'],
+  acoustic: ['Acoustic tag', 'This is the position of the underwater receiver that heard the tag, not of the animal itself. Tags are recognised by a code, so a false match is possible.'],
   radio: ['Radio tag', 'Located by radio signal.'],
   satellite: ['Satellite tag', 'The platform does not say whether this fix is GPS or Argos.'],
   release: ['Tagging or release site', 'The newest public record is the moment this animal was tagged or released. No later fix is published, so this is where it was let go, not where its tag has reported from.'],
@@ -810,7 +810,7 @@ function describe(L, i) {
     method: methodKeys[c.m[i]], group: groupKeys[t.g], realm: REALMS[L.realm[i]],
     kindLabel: L.kind ? 'Sighting' : 'Tagged animal',
     url: safeUrl(L.urlPrefix ? L.urlPrefix + c.name[i] : L.sparse.url?.[i]) || safeUrl(ds?.url), also: L.sparse.also?.[i] || null, credit: L.sparse.credit?.[i] || null,
-    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null, namedAs: L.sparse.as?.[i] || null,
+    sex: L.sparse.sex?.[i] || null, stage: L.sparse.stage?.[i] || null, namedAs: L.sparse.as?.[i] || null, nameFrom: L.sparse.nameFrom?.[i] || null, asCommon: L.sparse.asCommon?.[i] || null,
   };
 }
 const trimNum = (v, dp) => { const s = v.toFixed(dp); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s; };
@@ -833,6 +833,9 @@ function ago(sec) {
   return 'just now';
 }
 function fmtMetres(m) { return m >= 1000 ? `${trimNum(m / 1000, 1)} km` : `${trimNum(m, m < 10 ? 1 : 0)} m`; }
+
+const sourceNames = new Map();
+const index_sources_name = (key) => sourceNames.get(key) || key;
 
 // ---------- selection ----------
 let selected = null;
@@ -936,9 +939,11 @@ function renderCard(a, track) {
   fact(a.L.kind ? 'Record' : 'Animal ID', h('span', { class: 'data', text: a.name }),
     a.sex || a.stage ? h('span', { class: 'note', text: [a.sex, a.stage].filter(Boolean).join(', ') }) : null);
   if (a.ds) fact(a.L.kind ? 'Collection' : 'Study', a.ds.name,
-    h('span', { class: 'note', text: `${a.L.src.name}${a.also ? ` (also published on ${a.also.map((k) => layers.find((x) => x.key === k)?.src.name || k).join(', ')})` : ''}` }));
+    h('span', { class: 'note', text: `${a.L.src.name}${a.also ? ` (also published on ${a.also.map(index_sources_name).join(', ')})` : ''}` }));
   if (a.ds?.license || a.credit) fact('Licence', a.ds?.license || 'Not stated', a.credit ? h('span', { class: 'note', text: `Observer: ${a.credit}` }) : null);
   if (a.ds?.citation) fact('Credit', h('span', { class: 'note', style: 'margin-top:0', text: a.ds.citation.length > 420 ? a.ds.citation.slice(0, 420) + '…' : a.ds.citation }));
+  if (a.nameFrom) fact('Species', `${a.L.src.name} gives no species for this record. The name comes from the same animal’s record on ${index_sources_name(a.nameFrom)}.`);
+  if (a.asCommon) fact('Named as', `“${a.asCommon}”`, h('span', { class: 'note', text: `${a.L.src.name} gives only this common name. The scientific name is the one species GBIF lists under it.` }));
   if (a.namedAs) fact('Named as', h('span', { class: 'sci', text: a.namedAs }), h('span', { class: 'note', text: 'The name the platform gives this animal. The name above is the one GBIF treats as accepted.' }));
 
   card.replaceChildren(
@@ -1157,7 +1162,8 @@ function renderAbout(index) {
   body.replaceChildren(
     h('div', null, h('h3', { text: 'What you are looking at' }),
       h('p', { text: 'Each filled dot is one animal carrying an electronic tag, drawn at the most recent position its platform publishes openly. Many tags stopped reporting years ago, so a dot shows where that animal was last recorded, not where it is now. Open rings are sightings reported by people.' }),
-      h('p', { text: 'This is a snapshot. It holds what each platform would hand over without a login when the snapshot was made, which is far from every tagged animal on Earth. Most tracking data is not public.' })),
+      h('p', { text: 'This is a snapshot. It holds what each platform would hand over without a login when the snapshot was made, which is far from every tagged animal on Earth. Most tracking data is not public.' }),
+      h('p', { text: 'A position is where the tag reported from, and a tag can outlast its animal: it may be shed, recovered and carried to a laboratory, or keep transmitting after the animal has died. Platforms do not always mark this, so a few dots will be a tag rather than an animal. Acoustic tags are recognised by a code, and a receiver can mistake noise or another tag for it, so an acoustic position far from the rest of an animal’s range may be a false detection. Records are shown as the platforms publish them; these cases are not removed unless the platform flags them.' })),
     h('div', null, h('h3', { text: 'Sources' }),
       ...index.sources.map((s) => h('div', { style: 'margin-bottom:10px' },
         h('p', null, h('a', { href: safeUrl(s.homepage) || '#', target: '_blank', rel: 'noopener noreferrer', text: s.name }), `: ${fmtInt(s.count)} ${s.kind === 'sighting' ? 'sightings' : 'animals'} in ${fmtInt(s.datasets)} ${s.datasets === 1 ? 'dataset' : 'datasets'}.`),
@@ -1234,7 +1240,8 @@ async function start() {
   taxa.push(...index.taxa); groupKeys = index.groups; methodKeys = index.methods;
   expectedLayers = index.sources.length;
   snapshotLabel = `Snapshot of ${index.generatedAt.slice(0, 10)}`;
-  for (const s of index.sources) filters.sources.add(s.key);
+  for (const s of index.sources) { filters.sources.add(s.key); sourceNames.set(s.key, s.name); }
+  for (const [k, n] of Object.entries(index.platformNames || {})) if (!sourceNames.has(k)) sourceNames.set(k, n);
   groupKeys.forEach((_, i) => filters.groups.add(i)); methodKeys.forEach((_, i) => filters.methods.add(i));
   buildFilterUI(index); renderAbout(index); renderTally();
   await Promise.all(index.sources.map(async (s) => {

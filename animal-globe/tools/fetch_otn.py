@@ -41,6 +41,7 @@ cached on disk, so a run that is interrupted resumes where it stopped.
 import argparse
 import bisect
 import json
+import math
 import re
 import threading
 import time
@@ -59,6 +60,7 @@ TRACK_MAX = 40
 NEWEST_K = 10                       # newest detection rows asked for per (animal, receiver deployment)
 PART_MAX = 2_000_000                # detections per newest-rows request: 3.5 million worked, 4.8 million did not
 SHORT_INTERVAL_MS = 3600 * 1000     # a detection needs a second one within 60 minutes (see newest_accepted)
+FAR_KM = 2000                       # detections farther than this from the release site are counted in the notes
 
 TOP_VARS = "detection_reference_id,deployment_id,time,latitude,longitude,detection_reference_type,detection_quality"
 GROUP = "detection_reference_id,deployment_id"
@@ -107,6 +109,13 @@ def good_pos(lat, lon):
             and -90 <= lat <= 90 and -180 <= lon <= 180 and not (abs(lat) < 1e-9 and abs(lon) < 1e-9))
 
 
+def km(lat1, lon1, lat2, lon2):
+    """Great-circle distance, used only to count far-away detections for the notes."""
+    r = math.radians
+    x = math.sin(r(lat2 - lat1) / 2) ** 2 + math.cos(r(lat1)) * math.cos(r(lat2)) * math.sin(r(lon2 - lon1) / 2) ** 2
+    return 12742.0 * math.asin(math.sqrt(x))
+
+
 def lit(s):
     """A double-quoted, percent-encoded ERDDAP string literal."""
     return urllib.parse.quote('"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"', safe="")
@@ -133,8 +142,7 @@ class Otn:
     def __init__(self, workers, max_age_h):
         # min_interval spaces request starts; each per-project detection query runs for tens of
         # seconds on the server, so concurrency is kept at `workers` (default 2), well under 4.
-        self.http = Http("otn", min_interval=0.5, timeout=480, retries=4)
-        self.http.retries = 3
+        self.http = Http("otn", min_interval=0.5, timeout=480, retries=3)
         self.workers = workers
         self.max_age_h = max_age_h
         self.failed = []         # (tag project, why) for detection queries that could not be completed
@@ -278,24 +286,26 @@ class Otn:
 def newest_accepted(groups):
     """Apply the short-interval rule to one animal.
 
-    groups: {deployment_id: {"ts": [distinct detection times, newest first, at most NEWEST_K rows' worth],
-                             "lat", "lon", "qual", "n": rows OTN holds, "rows": rows we were given}}
+    groups: {deployment_id: {"ts": [distinct detection times, newest first, from at most NEWEST_K rows],
+                             "lat": .., "lon": .., "qual": OTN's deployment quality remark or None}}
 
-    OTN matches detections to animals by transmitter code, and the public table is not screened.
-    A code that is decoded once, with no second decode close in time, is the classic false
-    detection (colliding transmissions can decode as a valid third code). OTN's own filtering
-    tools treat a detection as suspect when the same tag is not heard again within 60 minutes;
-    that rule is applied here: a detection is accepted only if another detection of the same
-    animal, at a different second or at another receiver, lies within 60 minutes of it.
+    OTN matches detections to animals by transmitter code, and the public table is not screened:
+    on 2026-12-02 it placed, for example, a sea trout tagged in northern Norway (V2LCHASES-60-2017)
+    at a receiver in the Gulf of Mexico on the strength of one decode. A code decoded once, with
+    no second decode close in time, is the classic false detection in acoustic telemetry
+    (colliding transmissions can decode as a valid third code), and the usual screen is a
+    short-interval test. That test is applied here (it is this fetcher's screen, not a flag OTN
+    publishes): a detection is accepted only if another detection of the same animal, at a
+    different second or at another receiver, lies within 60 minutes of it.
     Only the newest NEWEST_K rows per deployment are known, so "another detection" is looked for
     among those; a detection whose only neighbour is outside what we were given stays unaccepted.
 
     Returns ([(t, lat, lon, deployment, qual)] = the newest accepted detection of each deployment
-    that has one, number of newer detections passed over, number of deployments with none).
+    that has one, number of newer detections passed over, [deployments with none]).
     """
     known = sorted((t, dep) for dep, g in groups.items() for t in g["ts"])
     times = [k[0] for k in known]
-    out, skipped, none = [], 0, 0
+    out, skipped, none = [], 0, []
     for dep, g in groups.items():
         hit = None
         for t in g["ts"]:                                   # newest first
@@ -306,7 +316,7 @@ def newest_accepted(groups):
                 break
             skipped += 1
         if hit is None:
-            none += 1
+            none.append(dep)
         else:
             out.append((hit, g["lat"], g["lon"], dep, g["qual"]))
     return out, skipped, none
@@ -322,7 +332,7 @@ def assemble(o):
         a = reg.get(ind)
         if a is None:
             a = reg[ind] = {"coll": None, "proj": None, "sci": None, "common": None, "sex": None, "stage": None,
-                            "rels": {}, "groups": {}, "n": 0, "in": set()}
+                            "rels": {}, "groups": {}, "gn": {}, "n": 0, "in": set()}
         return a
 
     def add_release(a, t, lat, lon, rank):
@@ -419,6 +429,7 @@ def assemble(o):
             a["in"].add("ed")
             a["proj"] = a["proj"] or tracker
             a["n"] += r["time"]
+            a["gn"][r["deployment_id"] or ""] = r["time"]
             c["detections"] += r["time"]
             c["detection_groups"] += 1
         for r in top:
@@ -464,6 +475,7 @@ def assemble(o):
 
     animals, used = [], Counter()
     newest_det = newest_rel = None
+    o.far_species = Counter()
     for ind in sorted(reg):
         a = reg[ind]
         if a.get("not_animal"):
@@ -471,9 +483,11 @@ def assemble(o):
             continue
         for g in a["groups"].values():
             g["ts"] = sorted(g["ts"], reverse=True)
-        dets, skipped, none = newest_accepted(a["groups"]) if a["groups"] else ([], 0, 0)
+        dets, skipped, none = newest_accepted(a["groups"]) if a["groups"] else ([], 0, [])
         c["isolated_detections_passed_over"] += skipped
-        c["deployments_without_accepted_detection"] += none
+        c["deployments_without_accepted_detection"] += len(none)
+        # more rows exist than the NEWEST_K we were given, and none of those was accepted: older ones were not examined
+        c["deployments_not_fully_examined"] += sum(1 for dep in none if a["gn"].get(dep, 0) > NEWEST_K)
         if not a["rels"] and not dets:
             c["no_position_only_isolated_detections" if a["n"] else "no_position_at_all"] += 1
             continue
@@ -529,6 +543,11 @@ def assemble(o):
                 st["shown_detection_quality:" + last[5]] += 1
             if not a["rels"]:
                 st["detections_but_no_release"] += 1
+            else:
+                first = a["rels"][min(a["rels"])]
+                if km(first[0], first[1], lat, lon) > FAR_KM:
+                    st["shown_detection_far_from_release"] += 1
+                    o.far_species[a["sci"] or "species not given"] += 1
         else:
             newest_rel = t if newest_rel is None else max(newest_rel, t)
             if a["rels"][t][3]:
@@ -566,6 +585,22 @@ def dataset_meta(o, coll):
     return {"name": name, "url": url, "license": text(e.get("project_license")), "citation": cit, "aliases": aliases}
 
 
+def node_sentence(animals):
+    """Which nodes (the prefix of a collection code; none means OTN's own data centre) have any public detections."""
+    colls = defaultdict(lambda: [set(), set()])
+    for a in animals:
+        node = a["dataset"].split(".", 1)[0] if "." in a["dataset"] else "OTN"
+        colls[node][0].add(a["dataset"])
+        if a.get("n"):
+            colls[node][1].add(a["dataset"])
+    none = sorted(k for k, v in colls.items() if not v[1])
+    some = sorted(k for k, v in colls.items() if v[1])
+    out = "Detections are public for " + ", ".join(f"{len(colls[k][1])} of {len(colls[k][0])} {k} collections" for k in some) + "."
+    if none:
+        out += " The collections of the nodes " + ", ".join(none) + " have none: their animals appear with their release only."
+    return out
+
+
 def build_notes(o, animals, used, c, st, newest_det, newest_rel):
     det_projects = sum(1 for cnt, _ in o.det.values() if cnt)
     quality = {k.split(":", 1)[1]: v for k, v in st.items() if k.startswith("shown_detection_quality:")}
@@ -582,6 +617,12 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
         left.append(f"{future} records dated in the future")
     if c["not_animalia"]:
         left.append(f"{c['not_animalia']} records that are not animals")
+    if c["det_rows_other_position_same_deployment"]:
+        left.append(f"{c['det_rows_other_position_same_deployment']} detection rows whose position differs from the newest "
+                    f"row of the same receiver deployment")
+    if c["det_rows_unusable"] or c["det_rows_not_on_animals"]:
+        left.append(f"{c['det_rows_unusable'] + c['det_rows_not_on_animals']} detection rows without a usable time, position "
+                    f"or animal")
     parts = [
         f"Ocean Tracking Network (OTN) data that can be read without a login, from two services on members.oceantrack.org: "
         f"the GeoServer layer otn:animals (one record per tagged animal with its species and its tagging/release event; "
@@ -598,20 +639,27 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
 
         f"Most of OTN's detection data is not public: the ERDDAP detections table holds tags of {det_projects} projects only and "
         f"ends on {day(o.newest_raw_det)}, so for most animals the release is the only public position and it can be many years "
-        f"old. Animals of the partner nodes ACT, FACT, PATH, NPACT and SAF, and of most NEP collections, appear with their "
-        f"release only.",
+        f"old. " + node_sentence(animals),
 
         f"OTN matches detections to animals by transmitter code and the public table is not screened for false detections "
-        f"(single decodes of a code far outside the animal's range do occur in it). Following the rule of OTN's own filtering "
-        f"tools, a detection is accepted only if the same animal was detected again within 60 minutes, at a different second or "
-        f"at another receiver. The server was asked for the {NEWEST_K} newest detections of every animal at every receiver "
+        f"(single decodes of a code far outside the animal's range do occur in it). As a screen, which is this page's rule and "
+        f"not a flag from OTN, a detection is accepted only if the same animal was detected again within 60 minutes, at a "
+        f"different second or at another receiver (the short-interval test commonly used for acoustic telemetry). "
+        f"The server was asked for the {NEWEST_K} newest detections of every animal at every receiver "
         f"deployment and the newest accepted one is used. {c['isolated_detections_passed_over']} newer isolated detections were "
         f"passed over: for {st['animals_newer_isolated_detection_not_shown']} animals the record shown is therefore older than "
         f"OTN's newest detection, and {st['animals_only_isolated_detections']} of them have no accepted detection and are shown "
-        f"at their release. The rule cannot catch two tags that share a code: a small number of animals are still placed at "
-        f"receivers far outside their plausible range, and the public data gives no way to tell such matches from true ones.",
+        f"at their release. At {c['deployments_not_fully_examined']} animal-and-receiver pairs with more than {NEWEST_K} "
+        f"detections none of the {NEWEST_K} newest was accepted and the older ones were not examined. The rule cannot catch two tags that share a code, and the public data gives no way to tell such "
+        f"a match from a true one: for {st['shown_detection_far_from_release']} animals the detection shown is more than "
+        f"{FAR_KM} km from the release site ("
+        + ", ".join(f"{k} {v}" for k, v in sorted(o.far_species.items(), key=lambda kv: (-kv[1], kv[0])))
+        + "), which is possible for ocean migrants such as tuna and salmon but not for a crab or a lobster. They are listed "
+          "as OTN gives them.",
 
-        f"'n' is the number of detections OTN holds for the animal (isolated ones included). 'tFirst' is the release time. "
+        f"'n' is the number of detection rows OTN holds for the animal (isolated ones included; {c['det_rows_same_second_twice']} "
+        f"of the rows read repeat the same second at the same receiver and count as one detection for the 60-minute rule). "
+        f"'tFirst' is the time of the animal's first release. "
         f"'track' ({st['with_track']} animals) is the release followed by the newest accepted detection at each receiver "
         f"deployment, in time order, newest {TRACK_MAX} points ({st['track_cut_to_40']} were cut to {TRACK_MAX}): real records, "
         f"but one per deployment, not every detection.",
@@ -623,8 +671,8 @@ def build_notes(o, animals, used, c, st, newest_det, newest_rel):
     parts.append(
         f"Release times are as OTN stores them; {st['release_day_only']} of the releases shown are exactly 00:00:00 UTC and are "
         f"marked as day precision. For {st['release_shown_has_two_positions']} animals shown at their release OTN holds two "
-        f"different positions for that release (two tags); the one on the animal's own record is used. accM is null everywhere: "
-        f"OTN publishes no positional uncertainty with a unit.")
+        f"different positions for that release (two tags); the GeoServer animal record is used when there is one, otherwise the "
+        f"first tag's. accM is null everywhere: OTN publishes no positional uncertainty with a unit.")
     parts.append(
         f"{st['no_species']} animals have no species: they appear in the release table but in neither public animal table. "
         f"Left out: {c['release_rows_not_on_animals']} tag releases on stations (sentinel and range-test tags, not animals)"
