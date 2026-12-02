@@ -1,4 +1,4 @@
-# Tagged Earth
+# Dougie's Animal Watch (from Space)
 
 A globe of animals that carry tracking tags, drawn at the last position each open data platform publishes for them. Click an animal to see its species, exact coordinates, the time of that fix, how the position was obtained, the uncertainty the platform reports (if any), its recent track, and the study and licence it comes from. Sightings reported by people are a separate, labelled layer.
 
